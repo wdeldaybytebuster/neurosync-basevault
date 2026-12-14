@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" width="1280" height="640" role="img" aria-labelledby="basevaultSocialTitle basevaultSocialDesc">
+  <title id="basevaultSocialTitle">NeuroSync BaseVault - Sovereign Secrets and Credential Vault</title>
+  <desc id="basevaultSocialDesc">Sovereign Obsidian banner with the Golden Shield and 45-degree Cognitive Spanner mark, release badge, and tagline.</desc>
+  <defs>
+    <pattern id="basevaultGrid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#D4AF37" stroke-opacity="0.05" stroke-width="1"/>
+    </pattern>
+  </defs>
+  <rect width="1280" height="640" fill="#08090C"/>
+  <rect width="1280" height="640" fill="url(#basevaultGrid)"/>
+  <rect x="24" y="24" width="1232" height="592" rx="28" fill="none" stroke="#D4AF37" stroke-opacity="0.22" stroke-width="2"/>
+  <rect x="96" y="170" width="300" height="300" rx="64" fill="#D4AF37" fill-opacity="0.04"/>
+  <rect x="96" y="170" width="300" height="300" rx="64" fill="none" stroke="#D4AF37" stroke-opacity="0.30" stroke-width="2"/>
+  <g transform="translate(136 210) scale(2.2)">
+    <path d="M50 10 L90 25 L90 55 C90 75 50 90 50 90 C50 90 10 75 10 55 L10 25 Z" fill="#D4AF37" fill-opacity="0.10" stroke="#D4AF37" stroke-width="2.2" stroke-linejoin="round"/>
+    <g transform="translate(50,53) scale(0.55) translate(-50,-50)">
+      <g transform="rotate(45,50,50)">
+        <path d="M 56 85 L 56 68 L 60 68 L 60 45 L 75 30 L 75 10 L 58 10 L 58 28 L 42 28 L 42 10 L 25 10 L 25 30 L 40 45 L 40 68 L 44 68 L 44 85 Z" fill="#D4AF37" fill-opacity="0.92" stroke="#F1D77A" stroke-width="3" stroke-linejoin="round"/>
+        <rect x="46" y="74" width="3" height="5" fill="#08090C"/>
+        <rect x="51" y="74" width="3" height="5" fill="#08090C"/>
+        <rect x="48" y="40" width="4" height="24" rx="2" fill="#10B981"/>
+      </g>
+    </g>
+  </g>
+  <text x="470" y="220" fill="#D4AF37" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Helvetica Neue, Arial, sans-serif" font-size="26" font-weight="600" letter-spacing="8">NEUROSYNC</text>
+  <text x="466" y="336" fill="#F3F4F6" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Helvetica Neue, Arial, sans-serif" font-size="112" font-weight="700" letter-spacing="-2">BaseVault</text>
+  <text x="470" y="396" fill="#9CA3AF" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Helvetica Neue, Arial, sans-serif" font-size="30">Sovereign Secrets &amp; Credential Vault</text>
+  <rect x="470" y="440" width="590" height="54" rx="27" fill="#D4AF37" fill-opacity="0.08" stroke="#D4AF37" stroke-opacity="0.55" stroke-width="1.5"/>
+  <text x="498" y="475" fill="#E6C453" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, Liberation Mono, monospace" font-size="23" letter-spacing="1">v3.1.0-beta.1 · MIT · ZERO DEPS</text>
+  <circle cx="478" cy="542" r="6" fill="#10B981"/>
+  <text x="498" y="549" fill="#9CA3AF" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Helvetica Neue, Arial, sans-serif" font-size="21">Local-first · Loopback only · No plaintext in agent context</text>
+  <text x="470" y="590" fill="#D4AF37" fill-opacity="0.72" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, Liberation Mono, monospace" font-size="18">github.com/wdeldaybytebuster/neurosync-basevault</text>
+</svg>

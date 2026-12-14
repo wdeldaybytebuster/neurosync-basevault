@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400" width="400" height="400" role="img" aria-labelledby="basevaultIconTitle basevaultIconDesc">
+  <title id="basevaultIconTitle">NeuroSync BaseVault</title>
+  <desc id="basevaultIconDesc">Golden shield with a 45-degree cognitive spanner and an emerald core on Sovereign Obsidian.</desc>
+  <rect width="400" height="400" rx="88" fill="#08090C"/>
+  <rect x="10" y="10" width="380" height="380" rx="78" fill="none" stroke="#D4AF37" stroke-opacity="0.28" stroke-width="2"/>
+  <circle cx="200" cy="198" r="150" fill="#D4AF37" fill-opacity="0.04"/>
+  <g transform="translate(80 76) scale(2.4)">
+    <path d="M50 10 L90 25 L90 55 C90 75 50 90 50 90 C50 90 10 75 10 55 L10 25 Z" fill="#D4AF37" fill-opacity="0.10" stroke="#D4AF37" stroke-width="2.4" stroke-linejoin="round"/>
+    <g transform="translate(50,53) scale(0.55) translate(-50,-50)">
+      <g transform="rotate(45,50,50)">
+        <path d="M 56 85 L 56 68 L 60 68 L 60 45 L 75 30 L 75 10 L 58 10 L 58 28 L 42 28 L 42 10 L 25 10 L 25 30 L 40 45 L 40 68 L 44 68 L 44 85 Z" fill="#D4AF37" fill-opacity="0.92" stroke="#F1D77A" stroke-width="3" stroke-linejoin="round"/>
+        <rect x="46" y="74" width="3" height="5" fill="#08090C"/>
+        <rect x="51" y="74" width="3" height="5" fill="#08090C"/>
+        <rect x="48" y="40" width="4" height="24" rx="2" fill="#10B981"/>
+      </g>
+    </g>
+  </g>
+</svg>

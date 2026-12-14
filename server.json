@@ -1,0 +1,12 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.wdeldaybytebuster/neurosync-basevault",
+  "title": "NeuroSync BaseVault",
+  "description": "Sovereign local encrypted vault for AI agents; secrets are proxied by name and never enter model context.",
+  "version": "3.1.0",
+  "websiteUrl": "https://github.com/wdeldaybytebuster/neurosync-basevault#readme",
+  "repository": {
+    "url": "https://github.com/wdeldaybytebuster/neurosync-basevault",
+    "source": "github"
+  }
+}

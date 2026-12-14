@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "secrets": {
+      "command": "Secrets",
+      "args": ["mcp"],
+      "env": {
+        "SECRETS_AGENT_TOKEN": "<PASTE_YOUR_SVA_TOKEN_HERE>"
+      }
+    }
+  }
+}

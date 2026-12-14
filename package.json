@@ -1,0 +1,39 @@
+{
+  "name": "secrets-manager",
+  "version": "3.1.0",
+  "description": "NeuroSync BaseVault — Sovereign Secrets & Credential Vault with a loopback web UI and MCP server; agents use secrets by name without receiving plaintext",
+  "keywords": [
+    "neurosync",
+    "basevault",
+    "sovereign",
+    "secrets",
+    "vault",
+    "encryption",
+    "aes-256-gcm",
+    "mcp",
+    "local-first",
+    "agent",
+    "llm"
+  ],
+  "type": "module",
+  "bin": {
+    "BaseVault": "./bin/secrets.mjs",
+    "Secrets": "./bin/secrets.mjs"
+  },
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/wdeldaybytebuster/neurosync-basevault.git"
+  },
+  "homepage": "https://github.com/wdeldaybytebuster/neurosync-basevault#readme",
+  "bugs": {
+    "url": "https://github.com/wdeldaybytebuster/neurosync-basevault/issues"
+  },
+  "scripts": {
+    "start": "node src/daemon-main.mjs",
+    "test": "node --test"
+  },
+  "license": "MIT"
+}

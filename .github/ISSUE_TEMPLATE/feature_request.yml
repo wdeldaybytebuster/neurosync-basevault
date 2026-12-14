@@ -1,0 +1,54 @@
+name: Feature request
+description: Suggest a capability or improvement.
+title: "[Feature] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Describe the problem before the solution. For security-sensitive ideas
+        (crypto, authorization, origins, outbound requests), open an issue to
+        discuss the design before writing code.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What are you trying to do that is hard or impossible today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: What should the CLI, UI, MCP tool, or docs do?
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+    validations:
+      required: false
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Harness setup / connect
+        - Web UI
+        - MCP tools
+        - CLI / installer
+        - Security / crypto
+        - Docs / skill
+        - Other
+    validations:
+      required: true
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: Confirmation
+      options:
+        - label: I searched existing issues and the docs first.
+          required: true
+        - label: This request does not include real credentials or personal data.
+          required: true

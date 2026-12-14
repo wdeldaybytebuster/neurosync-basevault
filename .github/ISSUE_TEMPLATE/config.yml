@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/wdeldaybytebuster/neurosync-basevault/security/advisories/new
+    about: Private disclosure only. Never post secrets or exploit details publicly.
+  - name: Read the documentation
+    url: https://github.com/wdeldaybytebuster/neurosync-basevault/tree/main/docs
+    about: Quickstart, harness setup, user manual, and the security model.

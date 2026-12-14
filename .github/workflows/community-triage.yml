@@ -1,0 +1,101 @@
+name: Community triage
+
+on:
+  issues:
+    types: [opened]
+  # pull_request_target gives fork PRs a write token in the base repo context.
+  # This workflow never checks out the contributor's code and never puts event
+  # data into a shell command, so untrusted code and text cannot run here.
+  pull_request_target:
+    types: [opened]
+  discussion:
+    types: [created]
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+  discussions: write
+
+jobs:
+  welcome:
+    if: github.actor != 'wdeldaybytebuster'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Label and welcome the contributor
+        uses: actions/github-script@v7
+        env:
+          ALERT_WEBHOOK_URL: ${{ secrets.ALERT_WEBHOOK_URL }}
+        with:
+          script: |
+            const actor = context.actor;
+            if (actor === 'wdeldaybytebuster') return;
+
+            const event = context.eventName;
+            const payload = context.payload;
+            const isPullRequest =
+              event === 'pull_request_target' || event === 'pull_request';
+            const subject =
+              event === 'issues' ? payload.issue
+              : isPullRequest ? payload.pull_request
+              : payload.discussion;
+            if (!subject) return;
+
+            const title = subject.title || '';
+            const body = subject.body || '';
+            const labels = (subject.labels || []).map((label) =>
+              typeof label === 'string' ? label : label && label.name
+            );
+            const isBeta = /\[beta\]/i.test(title) || labels.includes('beta-feedback');
+
+            const welcome = [
+              'Thanks for helping NeuroSync BaseVault. A maintainer will review this soon.',
+              '',
+              'If this is a bug or Beta report, please attach the output of `BaseVault doctor`.',
+              'Redact your username and any private paths before posting.',
+              '',
+              'Never paste secrets, agent tokens (`sva_...`), passphrases, key codes, or vault files.',
+              'Report security issues privately: https://github.com/wdeldaybytebuster/neurosync-basevault/security/advisories/new',
+            ].join('\n');
+
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+
+            if (event === 'issues' || isPullRequest) {
+              const issue_number = subject.number;
+              const applied = ['needs-triage'];
+              if (isBeta) applied.push('beta-feedback');
+              await github.rest.issues.addLabels({ owner, repo, issue_number, labels: applied });
+              await github.rest.issues.createComment({ owner, repo, issue_number, body: welcome });
+            } else {
+              await github.graphql(
+                `mutation($discussionId: ID!, $body: String!) {
+                  addDiscussionComment(input: { discussionId: $discussionId, body: $body }) {
+                    comment { id }
+                  }
+                }`,
+                { discussionId: payload.discussion.node_id, body: welcome }
+              );
+            }
+
+            const webhook = process.env.ALERT_WEBHOOK_URL;
+            if (webhook) {
+              const summary = {
+                event,
+                title,
+                actor,
+                url: subject.html_url,
+                needsDoctor:
+                  /bug|beta|harness/i.test(`${title} ${body}`) &&
+                  !/BaseVault doctor/i.test(body),
+              };
+              try {
+                await fetch(webhook, {
+                  method: 'POST',
+                  headers: { 'content-type': 'application/json' },
+                  body: JSON.stringify(summary),
+                });
+              } catch (error) {
+                core.info(`Webhook skipped: ${error.message}`);
+              }
+            }

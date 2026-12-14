@@ -1,0 +1,22 @@
+node_modules/
+coverage/
+
+# Vault state and runtime artifacts (never commit these)
+vault.json
+*.v1-backup-*
+*.pre-restore
+*.bak-*
+usage.json
+daemon.json
+daemon.lock
+*.log
+*.log.*
+
+# Local environment, harness scratch, and editor noise
+.env*
+.opencode/
+.gemini/
+.agent/
+.agents/
+.DS_Store
+.gitnexus/

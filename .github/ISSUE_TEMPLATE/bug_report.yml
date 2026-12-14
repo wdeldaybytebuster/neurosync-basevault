@@ -1,0 +1,67 @@
+name: Bug report
+description: Something is broken or behaves unexpectedly.
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Do not include vault files, passphrases, key codes, agent tokens, or
+        real secret values.** Reproduce with a throwaway vault and dummy data.
+        Security vulnerabilities go to the private advisory link, not here.
+  - type: input
+    id: version
+    attributes:
+      label: BaseVault version
+      description: Output of `BaseVault version` (or `Secrets version`)
+      placeholder: NeuroSync BaseVault 3.1.0
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, Node.js version, and harness/client if relevant
+      placeholder: Debian 13, Node 24.16.0, OpenCode 2.5.1
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Run `Secrets`
+        2. Create a secret with origin ...
+        3. Ask the agent to ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior and errors
+      description: Paste errors with tokens and paths redacted.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs
+      description: Metadata-only audit or daemon startup output. Redact anything personal.
+      render: text
+    validations:
+      required: false
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: Confirmation
+      options:
+        - label: I removed secrets, tokens, passphrases, and personal paths from this report.
+          required: true
+        - label: This is not a security vulnerability (those use SECURITY.md).
+          required: true

@@ -1,0 +1,29 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - name: Check JavaScript syntax
+        run: |
+          set -e
+          for f in $(find bin src public test -name '*.mjs' -o -name '*.js' | sort); do
+            node --check "$f"
+          done
+      - name: Run the test suite
+        run: node --test
+      - name: Check installer syntax
+        run: bash -n install.sh

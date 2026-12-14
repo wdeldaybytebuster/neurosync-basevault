@@ -1,0 +1,22 @@
+{
+  "name": "neurosync-basevault",
+  "version": "3.1.0",
+  "description": "Sovereign local credential vault for Gemini CLI. Secrets stay encrypted; agents call tools by name and never receive plaintext.",
+  "mcpServers": {
+    "secrets": {
+      "command": "node",
+      "args": ["${extensionPath}${/}src${/}mcp.mjs"],
+      "env": {
+        "SECRETS_AGENT_TOKEN": "${SECRETS_AGENT_TOKEN}"
+      }
+    }
+  },
+  "settings": [
+    {
+      "name": "BaseVault Agent Token",
+      "description": "Scoped sva_... agent token issued in the NeuroSync BaseVault UI",
+      "envVar": "SECRETS_AGENT_TOKEN",
+      "sensitive": true
+    }
+  ]
+}

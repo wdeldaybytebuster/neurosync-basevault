@@ -1,0 +1,10 @@
+{
+  "name": "neurosync-basevault",
+  "version": "3.1.0",
+  "description": "Sovereign local credential vault for Cursor. Secrets stay encrypted; agents call tools by name and never receive plaintext.",
+  "license": "MIT",
+  "author": "William James Delday",
+  "repository": "https://github.com/wdeldaybytebuster/neurosync-basevault",
+  "mcpServers": "./mcp.json",
+  "skills": "./skills"
+}
