@@ -1,43 +1,68 @@
 ---
 name: secrets-vault
-description: Use the local Secrets vault MCP server to reach credentialed APIs and clone private repositories without ever seeing the secret value. Activate when a task needs a token, API key, password, private git clone, or when the user mentions Secrets, vault_status, list_secrets, use_secret_http, git_clone, or an sva_ agent token. NOT for storing new secrets (the human does that in the web UI), general shell work, or reading .env files.
+description: Use the local Secrets vault MCP server (NeuroSync BaseVault) to reach credentialed APIs and clone private repositories without ever seeing the secret value. Activate when a task needs a token, API key, OAuth refresh credential, password, private git clone, or when the user mentions BaseVault, Secrets, vault_status, list_secrets, use_secret_http, git_clone, lock_vault, or an sva_ agent token. NOT for storing new secrets (the human does that in the web UI), reading .env files, or modifying BaseVault when working in another repo.
 ---
 
-# Secrets vault (NeuroSync BaseVault)
+# Secrets Vault (NeuroSync BaseVault)
 
 The Secrets MCP server (powered by **NeuroSync BaseVault**, CLI `BaseVault` or
 alias `Secrets`) is a local encrypted credential store. The human owns the
-vault; you get a per-agent token. Credentials stay in the daemon: calls are
-proxied to the network and only the HTTP/git result comes back.
+vault; you get a scoped per-agent token. Credentials decrypt only in daemon RAM:
+network calls and private git clones run inside the daemon, returning only the
+sanitized result.
 
-**The one rule:** never ask the human to paste a secret into chat, never try to
-read one from a file, environment variable, or command line, and never write one
-anywhere. If a tool reports a missing or refused secret, say which name and
-origin the human needs to allowlist and stop.
+**The one rule:** never ask the human to paste a secret, passphrase, key code,
+or `sva_` agent token into chat, never try to read one from `.env`, disk, or
+process arguments, and never write one anywhere.
 
-## First call
+For the full self-contained operating manual exposed by the server itself, read
+MCP resource `basevault://guide/how-it-works` or invoke MCP prompt
+`basevault_how_it_works`.
 
-`vault_status` with no arguments. It returns:
+## Strict Consumer Boundary (Do Not Modify BaseVault)
 
-- `vaultExists` — if false, the human must run `Secrets` and complete setup.
-- `locked` — if true, the human must unlock the Secrets UI. Do not retry in a loop.
-- `methods`, `projects`, `uiIdleMs`, `inFlight`, `locking`, `agent`.
+When working in **any other project or repository** (including your user's own
+apps, scripts, or workspaces):
 
-## Discovering credentials
+1. **Treat NeuroSync BaseVault as an immutable local security boundary.**
+2. **NEVER** modify, patch, reconfigure, or bypass BaseVault's installed runtime
+   (`~/.local/share/secrets-manager`), CLI binaries (`~/.local/bin/BaseVault`,
+   `~/.local/bin/Secrets`), vault state (`~/.local/state/secrets-manager`),
+   daemon process, origin allowlists, or security checks.
+3. **NEVER** work around a missing secret, locked vault, or refused origin by
+   editing BaseVault, reading `vault.json` / `daemon.json` for secrets, asking
+   for plaintext keys in chat, or falling back to `.env` exports.
+4. **Exception:** Only modify BaseVault's own source code when the human
+   explicitly opens BaseVault's own repository to develop, audit, or fork it
+   under the MIT license.
 
-`list_secrets` returns names and scopes, never values.
+## Step 1 — Check Vault Status
+
+Always start with `vault_status` (no arguments):
+
+- `vaultExists: false` — ask the human to run `BaseVault` (or `Secrets`) and complete setup.
+- `locked: true` — stop and ask the human to unlock the BaseVault web UI. Do not retry in a loop.
+- When unlocked, inspect `projects[]` and `agent` to verify the exact project names your token can access.
+
+## Step 2 — Discover Secret Names
+
+Call `list_secrets` (never returns values):
 
 ```json
 { "project": "acme-api" }
 ```
 
-Omit `project` for Global-only access. A project secret is only visible when you
-name its project; the response tells you the exact case-sensitive names.
+Omit `"project"` (or pass `null` / `"global"`) for Global-only access. Project
+secrets override Global secrets of the same name within that project. Never
+invent or guess a secret name; if none matches, report the names that exist and
+ask the human to add or rename one in the web UI.
 
-## Using a credential over HTTP
+## Step 3 — Use Credentials Safely
 
-`use_secret_http` makes one request and returns status, headers, and body. It does
-not return the credential.
+### `use_secret_http` — Single-Header Mode (Default)
+
+Defaults to `Authorization: Bearer <secret>`. Set `header_name` (e.g.
+`"X-API-Key"`) and `value_prefix: ""` for raw key headers.
 
 ```json
 {
@@ -48,25 +73,15 @@ not return the credential.
 }
 ```
 
-- `url` must be https, except loopback (`127.0.0.1`, `::1`, `localhost`).
-- The secret is only sent to origins on its allowlist. A refusal means the human
-  must add that exact scheme + host + port in the UI.
-- `header_name` defaults to `Authorization`; `value_prefix` defaults to `Bearer `.
-  Set `value_prefix` to `""` for raw keys and use `header_name` for headers such
-  as `X-API-Key`.
-- For multi-secret form or JSON bodies (such as OAuth 2.0 `refresh_token` flows),
-  omit `secret_name` (or combine both) and supply `body_template` + `secrets`
-  (up to 16 entries `{ name, placeholder, value_prefix? }`) along with an
-  explicit `headers["Content-Type"]` of `"application/x-www-form-urlencoded"` or
-  `"application/json"`. Every secret referenced must allow the target origin.
-- Extra `headers` are allowed (no duplicate header names); the secret header is
-  set last and wins.
-- GET/HEAD cannot carry `body` or `body_template`. Bodies are capped at 64 KiB,
-  and responses over 64 KiB come back truncated. Raw and URL/JSON-encoded
-  variants of every injected secret are redacted from responses.
-- One request per call. Multi-step protocols (OAuth device flow, AWS SigV4,
-  HTTP Basic username/password) are not supported. Ask the human for a
-  header-based token or stored OAuth credentials instead.
+### `use_secret_http` — Multi-Secret Form & JSON Body Templates
+
+Use `body_template` + `secrets` (up to 16 entries `{ name, placeholder, value_prefix? }`)
+when an endpoint expects credentials inside a POST/PUT/PATCH body (for example
+OAuth 2.0 `refresh_token` exchanges). Set `headers["Content-Type"]` explicitly
+to `"application/x-www-form-urlencoded"` or `"application/json"`. `secret_name`
+is optional (or combine header + body together).
+
+Form example (OAuth 2.0 token refresh):
 
 ```json
 {
@@ -83,7 +98,30 @@ not return the credential.
 }
 ```
 
-## Cloning a private repository
+JSON example (every `{{placeholder}}` must sit inside a quoted JSON string):
+
+```json
+{
+  "project": "acme-api",
+  "url": "https://api.example.com/v1/auth",
+  "method": "POST",
+  "headers": { "Content-Type": "application/json" },
+  "secrets": [
+    { "name": "SERVICE_CLIENT_ID", "placeholder": "{{id}}" },
+    { "name": "SERVICE_CLIENT_SECRET", "placeholder": "{{secret}}" }
+  ],
+  "body_template": "{\"clientId\":\"{{id}}\",\"clientSecret\":\"{{secret}}\"}"
+}
+```
+
+Rules enforced by the daemon:
+- `url` must use `https://` (`http://` allowed only for `127.0.0.1`, `::1`, and `localhost`).
+- **Atomic pre-flight authorization:** every referenced secret must exist in scope and allow the exact target `scheme://host[:port]` origin before any decryption or network connection happens.
+- **Single-pass substitution & strict encoding:** form values use `encodeURIComponent`; JSON strings use `JSON.stringify` escaping and pre/post `JSON.parse()` verification. Duplicate headers (including duplicate `Content-Type`) are rejected.
+- `GET` and `HEAD` cannot carry `body` or `body_template`. Bodies and responses cap at 64 KiB (`truncated: true`). Raw, URL-encoded, `+`-form, and JSON-escaped variants of every injected secret are redacted in responses.
+- Multi-step protocols (OAuth device flow, AWS SigV4, HTTP Basic username/password, query-string keys) are unsupported.
+
+### `git_clone` — Read-Only Private Clone
 
 ```json
 {
@@ -94,44 +132,41 @@ not return the credential.
 }
 ```
 
-- `destination` must be absolute and absent or empty.
-- `username` defaults to `x-access-token`, which GitHub accepts for personal and
-  installation tokens.
-- `branch` and `depth` (1-5000) are optional.
-- The vault runs git itself, so the token never enters your context, git config,
-  or disk. Clone only; push and fetch are not available.
+- `repo_url` must be HTTPS with an allowlisted origin; `destination` must be an
+  absolute path that is absent or empty.
+- `username` defaults to `x-access-token`; `branch` and `depth` (1–5000) are optional.
+- Redirects are disabled, git config stays clean, and push/fetch tools do not exist.
 
-## Locking
+### `lock_vault`
 
-`lock_vault` immediately locks the shared vault and wipes the in-memory key. Use
-it only when the human asks; it stops every agent until the next unlock.
+Immediately locks the shared vault and wipes the daemon master key. Call only when the human explicitly asks; it blocks all agents until unlocked again.
 
-## Error recovery
+## Error Recovery Cookbook
 
-Read the error string or code and stop at the table row. Do not retry in a loop.
+Read the error code/message and stop at the matching row. Never retry blindly in a loop.
 
-| Error | Meaning | What to do |
+| Error / Code | Meaning | What to do |
 | --- | --- | --- |
-| `LOCKED` (401) | The vault key is wiped. Every agent is blocked. | Ask the human to run `BaseVault` (or `Secrets`) and unlock. Retry only after they confirm. |
-| UI lock or UI timeout | The browser step-up ended. This is **not** a vault lock, so agent calls keep working. | Do nothing. Never ask for a vault unlock because of a UI timeout. |
-| `LOCKING` (423) | An explicit lock is draining one in-flight call. | Wait two or three seconds, then retry once. If it still fails, ask the human to unlock. |
-| `AGENT_UNAUTHORIZED` (401) | The agent token is missing, wrong, or revoked. | Ask the human to issue a new token and run `Secrets connect <harness>` again. Never ask for the token value. |
-| `PROJECT_NOT_ALLOWED` (403) | The token is not scoped to that project. | Call `vault_status` and use a listed project, or ask the human to add the project to the agent. |
-| `STEP_UP_REQUIRED` (401) | A browser step-up expired. The MCP surface never returns this code. | Only applies to the human in the web UI: confirm the credential there. |
-| Origin refused (403, message says "is not allowed for that destination") | The secret's allowlist does not include that exact origin. | Give the human the exact `scheme://host[:port]` to add for that secret, then stop. |
+| `LOCKED` (401) / `locked: true` | Vault key is not in daemon RAM. | Ask the human to run `BaseVault` (or `Secrets`) and unlock in the browser. |
+| UI timeout / UI lock | Browser step-up session ended. **Not** a vault lock; MCP tools keep working. | Do nothing; continue normally. |
+| `LOCKING` (423) | An explicit lock is draining an in-flight call. | Wait 2–3 seconds and retry once; if still locked, ask the human to unlock. |
+| `AGENT_UNAUTHORIZED` (401) | Agent token missing, wrong, or revoked. | Ask the human to issue a new token and run `Secrets connect <harness>` (using the hidden prompt). |
+| `PROJECT_NOT_ALLOWED` (403) | Agent token is not scoped to that project. | Call `vault_status` and use an approved project, or ask the human to add the project in **Agents**. |
+| `DESTINATION_NOT_ALLOWED` (403) / `is not allowed for that destination` | At least one referenced secret does not allowlist the target origin. (Note `localhost` vs `127.0.0.1` are distinct origins.) | Give the human the exact `scheme://host[:port]` to add in the web UI, then stop until confirmed. |
+| `NOT_FOUND` (404) | Secret or project does not exist in project/Global scope. | Call `list_secrets`, list existing names, and ask the human to add or rename it. |
+| `UNRESOLVED_PLACEHOLDER` / `MALFORMED_TEMPLATE` (400) | Unmatched, unclosed, nested, or unused `{{placeholder}}` in `body_template`. | Fix `body_template` and `secrets` so every declared placeholder matches 1:1. |
+| `INVALID_CONTENT_TYPE` / `UNSUPPORTED_CONTENT_TYPE` / `INVALID_JSON_TEMPLATE` (400) | Missing/duplicate `Content-Type`, non-UTF-8 media type, or unquoted/invalid JSON template. | Provide one UTF-8 `application/x-www-form-urlencoded` or `application/json` `Content-Type` header and valid quoted JSON strings. |
+| `TOO_MANY_SECRETS` (400) | Request exceeded 16 unique secrets. | Split calls or consolidate credentials within 16 per request. |
+| `Vault unavailable` | Daemon is not running. | Ask the human to run `BaseVault` (or `BaseVault --no-browser`) in a terminal. |
 
-## Setup and troubleshooting
+## Setup & CLI Hygiene
 
-The human configures a harness with `Secrets connect <harness>` (`opencode`,
-`claude`, `cursor`, `antigravity` / alias `agy`, `windsurf`, `cline`, `roo`,
-`codex`, `freebuff`, `qwen`, `vscode` / alias `copilot`, `zed`, or
-`generic --print --format json|toml|yaml` / `--path <file>`); see
-`references/HARNESS_CONFIGS.md`. If the MCP server is not connected:
+- Configure any supported harness via `Secrets connect <harness>` (`opencode`, `claude`, `cursor`, `antigravity`/`agy`, `windsurf`, `cline`, `roo`, `codex`, `freebuff`, `qwen`, `vscode`/`copilot`, `zed`, or `generic --print --format json|toml|yaml` / `--path <file>`); see `references/HARNESS_CONFIGS.md`.
+- **Hidden prompt by default:** run `Secrets connect <harness>` without `--token` so the human pastes the token into a hidden TTY prompt (`sva_...` never enters transcripts or shell history). `--print` always emits `<PASTE_YOUR_SVA_TOKEN_HERE>` unless `--with-token` is passed; `--token-file` requires strict `0600` permissions; `--scope project` auto-appends written configs to `.git/info/exclude` inside Git repositories.
+- **Health & lifecycle CLI commands (run by human):**
+  - `BaseVault doctor` — verifies Node.js, binaries, `0700`/`0600` permissions, daemon reachability, 8 skill installs, and harness configs without reading secret values.
+  - `BaseVault stop` — locks the vault, verifies daemon PID identity, and stops it cleanly.
+  - `BaseVault restore <file>` — validates and restores a vault backup while holding `daemon.lock` (daemon must be stopped).
+  - `BaseVault status` — prints `Daemon: http://127.0.0.1:<port>/` when running.
 
-1. Confirm the client lists a `secrets` server.
-2. Confirm the agent token is valid and not revoked in the UI.
-3. Confirm the vault is unlocked (if a browser tab did not open automatically,
-   `Secrets status` prints the exact `http://127.0.0.1:<port>/` URL).
-4. For an origin refusal, give the human the precise origin to allowlist.
-
-Never print the agent token, including in error summaries.
+Never print or summarize an agent token, including in diagnostics.

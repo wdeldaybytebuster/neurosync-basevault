@@ -82,7 +82,10 @@ Valid harness names: `opencode`, `claude`, `cursor`, `antigravity` (`agy`),
 The command asks for the token at a hidden prompt. Hand the terminal to the
 human for that prompt. Never pass the token with `--token` from an agent session,
 because it would appear in the transcript and shell history. Use `--token-file`
-only when the human already created a protected file.
+only when the human already created a `0600` (owner-only) file. `--scope project`
+automatically adds newly written config files to `.git/info/exclude` inside Git
+repositories, and `--print` outputs `<PASTE_YOUR_SVA_TOKEN_HERE>` unless
+`--with-token` is passed.
 
 For an unlisted client:
 
@@ -126,8 +129,21 @@ Example:
 
 The result contains the HTTP status and body. It never contains the token.
 
+For multi-secret form or JSON endpoints (such as an OAuth 2.0 `refresh_token`
+request), `use_secret_http` also accepts `body_template` + `secrets` with an
+explicit UTF-8 `Content-Type` of `"application/x-www-form-urlencoded"` or
+`"application/json"`. Agents can also read the built-in MCP resource
+`basevault://guide/how-it-works` (`prompts/get` `basevault_how_it_works`) for
+the complete operating manual.
+
 ## Rules for the agent
 
+- **Strict Consumer Boundary (Do Not Modify BaseVault):** When assisting a user in
+  any other project or repository, treat BaseVault as an immutable local security
+  boundary. NEVER modify or bypass `~/.local/share/secrets-manager`,
+  `~/.local/state/secrets-manager`, the daemon, CLI, or origin allowlists, and
+  never export secrets to `.env`. Only edit BaseVault's source code when the
+  human opens BaseVault's own repo under the MIT license.
 - Never ask the human to paste a secret, passphrase, key code, or agent token.
 - Never request a secret value. No tool returns one.
 - Never write a token to a file, command line, URL, commit, log, or chat message.

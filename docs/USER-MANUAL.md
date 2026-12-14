@@ -82,9 +82,11 @@ reads a credential from argv, an environment variable, or a file.
   secret with the same name inside that project.
 - **Value** — masked while typing. After saving it is never listed or returned
   by ordinary reads.
-- **Allowed API origins** — one exact `scheme://host[:port]` per line. Required
-  before an agent can use the secret over HTTP. No wildcards, paths, or
-  credentials. Presets add one known host per click.
+- **Allowed API origins** (*which exact websites or APIs are allowed to
+  receive this key*) — one exact `scheme://host[:port]` per line (`localhost` and
+  `127.0.0.1` are separate origins). Required before an agent can use the secret
+  over HTTP. No wildcards, paths, or credentials. Presets add one known host per
+  click.
 
 **Edit** changes name, project, origins, or value. Leaving the value blank keeps
 the current value. Renames and moves re-encrypt the value with a fresh nonce.
@@ -207,6 +209,11 @@ exits 0.
 The agent never receives a value. Every tool returns metadata or the result of a
 proxied operation.
 
+The MCP server is also self-documenting: agents can read the built-in resource
+`basevault://guide/how-it-works` (`resources/list`, `resources/read`) or load prompt
+`basevault_how_it_works` (`prompts/list`, `prompts/get`) for full workflows,
+body-template recipes, error recovery, and the non-modification boundary.
+
 | Tool | Returns |
 | --- | --- |
 | `vault_status` | `vaultExists`, `locked`, `methods`, `projects`, timings, agent |
@@ -223,12 +230,13 @@ proxied operation.
 - **Header mode:** `secret_name` + optional `header_name` (defaults to
   `Authorization`) and `value_prefix` (defaults to `Bearer `). Raw keys use
   `header_name: "X-API-Key"` and `value_prefix: ""`.
-- **Body / form template mode:** omit `secret_name` (or combine header + body)
-  and pass `body_template`, `secrets` (up to 16 `{ name, placeholder, value_prefix? }`
-  entries), and `headers["Content-Type"]` set to
-  `"application/x-www-form-urlencoded"` or `"application/json"`. Placeholders
-  are substituted in a single pass with strict URL-encoding or JSON escaping
-  (inside quoted strings).
+- **Body / form template mode** (*send multiple keys in a form or JSON request body
+  like OAuth 2.0 `refresh_token` without showing them to the agent*): omit
+  `secret_name` (or combine header + body) and pass `body_template`, `secrets`
+  (up to 16 `{ name, placeholder, value_prefix? }` entries), and
+  `headers["Content-Type"]` set to `"application/x-www-form-urlencoded"` or
+  `"application/json"`. Placeholders are substituted in a single pass with strict
+  URL-encoding or JSON escaping (inside quoted strings).
 - GET/HEAD cannot carry `body` or `body_template`. Duplicate headers are
   rejected, bodies and responses over 64 KiB are refused or truncated, and raw
   plus encoded variants of every injected secret are redacted from responses.
@@ -325,10 +333,12 @@ Never roll back to a credential you have since rotated.
 | `status` exits 2 | Daemon down: run `Secrets` |
 | Agent sees `locked: true` | Unlock in the browser; agents cannot unlock |
 | `PROJECT_NOT_ALLOWED` | Update the agent's project list in the UI |
-| Origin refused | Add the exact scheme + host + port to the secret |
+| Origin refused | Add the exact scheme + host + port to the secret (note `localhost` vs `127.0.0.1` are distinct origins) |
 | Git auth failed | The token lacks repository access or its origin is not allowlisted |
 | Config write failed | The file may not be valid JSON/TOML; fix it or use `--print` |
 | Lost UI session | Re-verify the credential; agents are unaffected |
+
+See also [Common Errors & Instant Fixes](QUICKSTART.md#common-errors--instant-fixes).
 
 Logs are metadata-only. `daemon.log` covers startup failures; `audit.log` covers
 unlock, reveal, agent, and configuration events.

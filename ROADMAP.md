@@ -17,7 +17,7 @@ features.
 
 ### v3.1 Beta - current
 
-- Public Beta `v3.1.0-beta.2` (multi-secret outbound body & form injection, concurrency/daemon hardening, token hygiene).
+- Public Beta `v3.1.0-beta.3` (self-documenting MCP guide & consumer guardrails, multi-secret outbound body & form injection, concurrency/daemon hardening, token hygiene).
 - 3-pane Sovereign Obsidian UI and Warm Sovereign Paper theme.
 - 13 harness integrations and 8 skill directories.
 - `doctor`, `stop`, `audit`, and `--no-browser`.

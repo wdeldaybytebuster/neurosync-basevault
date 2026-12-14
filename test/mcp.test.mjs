@@ -225,6 +225,12 @@ test('initialize and discovery methods follow the 2026 marketplace shape', async
   assert.match(init.result.instructions, /ZERO-PLAINTEXT WORKFLOW/);
   assert.match(init.result.instructions, /vault_status -> list_secrets -> use_secret_http or git_clone/);
   assert.match(init.result.instructions, /Never request, receive, or handle a raw secret value/);
+  assert.match(init.result.instructions, /body_template/);
+  assert.match(init.result.instructions, /basevault:\/\/guide\/how-it-works/);
+  assert.match(init.result.instructions, /immutable local security boundary/);
+  assert.match(init.result.instructions, /NEVER modify, patch, reconfigure, or bypass BaseVault/i);
+  assert.match(init.result.instructions, /~\/\.local\/share\/secrets-manager/);
+  assert.match(init.result.instructions, /~\/\.local\/state\/secrets-manager/);
   assert.deepEqual(init.result.capabilities, {
     tools: {},
     resources: {},
@@ -274,8 +280,72 @@ test('initialize and discovery methods follow the 2026 marketplace shape', async
     assert.deepEqual(tool.annotations, expected[tool.name], tool.name);
   }
 
-  assert.deepEqual((await mcp.rpc('resources/list')).result, { resources: [] });
-  assert.deepEqual((await mcp.rpc('prompts/list')).result, { prompts: [] });
+  const resourcesList = (await mcp.rpc('resources/list')).result;
+  assert.deepEqual(resourcesList, {
+    resources: [
+      {
+        uri: 'basevault://guide/how-it-works',
+        name: 'how-it-works',
+        title: 'How NeuroSync BaseVault Works',
+        description:
+          'Complete agent operating guide: architecture, 5-tool workflows, multi-secret form/JSON body templates, error recovery, and strict non-modification security boundaries.',
+        mimeType: 'text/markdown',
+      },
+    ],
+  });
+
+  const resourceRead = (
+    await mcp.rpc('resources/read', { uri: 'basevault://guide/how-it-works' })
+  ).result;
+  assert.equal(resourceRead.contents.length, 1);
+  assert.equal(resourceRead.contents[0].uri, 'basevault://guide/how-it-works');
+  assert.equal(resourceRead.contents[0].mimeType, 'text/markdown');
+  const guideText = resourceRead.contents[0].text;
+  for (const term of [
+    'vault_status',
+    'list_secrets',
+    'use_secret_http',
+    'git_clone',
+    'lock_vault',
+    'body_template',
+    'Error Recovery Cookbook',
+    'Strict Consumer Boundary',
+    'immutable local security boundary',
+  ]) {
+    assert.ok(guideText.includes(term), `guide must include ${term}`);
+  }
+
+  const unknownUri = await mcp.rpc('resources/read', { uri: 'basevault://guide/missing' });
+  assert.equal(unknownUri.error.code, -32602);
+  const missingUri = await mcp.rpc('resources/read', {});
+  assert.equal(missingUri.error.code, -32602);
+
+  const promptsList = (await mcp.rpc('prompts/list')).result;
+  assert.deepEqual(promptsList, {
+    prompts: [
+      {
+        name: 'basevault_how_it_works',
+        title: 'How NeuroSync BaseVault Works',
+        description:
+          'Load the complete NeuroSync BaseVault operating guide and security boundaries for this session.',
+        arguments: [],
+      },
+    ],
+  });
+
+  const promptGet = (
+    await mcp.rpc('prompts/get', { name: 'basevault_how_it_works' })
+  ).result;
+  assert.equal(typeof promptGet.description, 'string');
+  assert.equal(promptGet.messages.length, 1);
+  assert.equal(promptGet.messages[0].role, 'user');
+  assert.equal(promptGet.messages[0].content.type, 'text');
+  assert.equal(promptGet.messages[0].content.text, guideText);
+
+  const unknownPrompt = await mcp.rpc('prompts/get', { name: 'unknown_prompt' });
+  assert.equal(unknownPrompt.error.code, -32602);
+  const missingPrompt = await mcp.rpc('prompts/get', {});
+  assert.equal(missingPrompt.error.code, -32602);
 });
 
 test('a missing SECRETS_AGENT_TOKEN produces an actionable tool error', async (t) => {

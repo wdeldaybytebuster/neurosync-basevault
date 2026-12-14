@@ -64,10 +64,12 @@ manager and on paper, separate from the vault file. There is no reset.
 
 6. Save.
 
-Origins are exact `scheme://host[:port]` values. No wildcards, paths, or
-credentials. A secret only works on its allowlisted origins, so the same token
-cannot be replayed against a host you did not choose. Provider presets add one
-known origin per click.
+**Allowed Origins** means "which exact websites or APIs are allowed to receive
+this key": each entry is an exact `scheme://host[:port]` with no wildcards,
+paths, or credentials. Note that `http://localhost:8080` and
+`http://127.0.0.1:8080` are separate origins. A secret only works on its
+allowlisted origins, so the same key cannot be replayed against a host you did
+not approve. Provider presets add one known origin per click.
 
 ![New Secret dialog with an explicit allowed origin](./assets/04-new-secret-origins.png)
 
@@ -80,9 +82,11 @@ Open **Agents → Issue token**:
 3. Click **Issue token**.
 4. Copy the `sva_...` value. It is shown once; only an ID and hash are stored.
 
-The dialog also gives you a one-shot terminal command (with `--token`) and a
-token-free setup prompt for the harness you select (including Antigravity (`agy`)
-and Generic / Other Harness with `json`, `toml`, or `yaml` snippet formats).
+The dialog also copies a **hidden-prompt terminal command** (`Secrets connect <harness>`)
+by default so your token stays out of shell history and process lists (with an
+opt-in toggle if you specifically want an inline `--token` flag), plus a
+token-free setup prompt for your agent (covering Antigravity (`agy`) and Generic
+/ Other Harness with `json`, `toml`, or `yaml` snippet formats).
 
 ![Agent token dialog with a harness selector and connect command](./assets/05-agent-token-connect.png)
 
@@ -125,6 +129,12 @@ Expected behavior:
 If the agent needs a private repository instead, use `git_clone` with the same
 project and secret name and an absolute destination path.
 
+For APIs that take multiple secrets in the request body — such as an OAuth 2.0
+`refresh_token` exchange — **Body Templates** (`body_template` + `secrets` on
+`use_secret_http`) let the daemon substitute and encode up to 16 secrets into a
+form (`application/x-www-form-urlencoded`) or JSON (`application/json`) body
+without showing any of them to the agent.
+
 ## 7. Lock and back up
 
 ```bash
@@ -147,19 +157,21 @@ audit` prints the metadata-only event log.
 Backups contain ciphertext plus plaintext metadata. Keep the credential separate
 from the backup.
 
-## Troubleshooting
+## Common Errors & Instant Fixes
 
-| Symptom | Fix |
+| Symptom / Error | Instant Fix |
 | --- | --- |
-| Browser tab does not open (Linux/macOS/container/ChromeOS) | Run `BaseVault --no-browser` to start without a browser, or `Secrets status` to print the exact `http://127.0.0.1:<port>/` URL and open it in your browser. |
-| Something looks broken | Run `Secrets doctor`. It reports Node, install, permissions, daemon state, skills, and harness configs without reading secret values. |
-| `Agent token (input hidden)` never appears | No TTY and no token source. Use `--token`, `--token-file`, or `SECRETS_AGENT_TOKEN`. |
-| Agent says the server is missing | Restart the client after `Secrets connect`, and confirm the command path in its MCP settings. |
-| `Vault unavailable` | The daemon is not running. Run `Secrets`, then unlock. |
-| `The vault is locked` | Unlock in the browser. Agents cannot unlock it. |
-| `... is not allowed for that destination` | Add the exact origin to that secret in the UI. |
-| `Secret ... was not found in project ...` | Run `list_secrets` and copy the exact name and project. |
-| Harness has no project config | Use `--scope user` (Windsurf, Cline, and Roo are user-only; OpenCode, Claude, Cursor, Antigravity, and Codex support `--scope project`). |
-| OpenCode uses `.jsonc` | `Secrets connect opencode --print` and paste; comments are preserved. |
+| Vault locked (`LOCKED` / `The vault is locked`) | Unlock BaseVault in the browser UI. Agents cannot unlock the vault for you. |
+| Origin refused (`DESTINATION_NOT_ALLOWED` / `is not allowed for that destination`) | Open the secret in the UI and add the exact `scheme://host[:port]` origin (for example `https://api.github.com`). |
+| `localhost` vs `127.0.0.1` mismatch | `localhost` and `127.0.0.1` are distinct allowed origins. Also check the Host header: the daemon UI/API only accepts `127.0.0.1:<port>`. |
+| `Secret ... was not found in project ...` or `PROJECT_NOT_ALLOWED` | Ask the agent to run `list_secrets` for exact casing, and verify your agent token is scoped to that project in **Agents**. |
+| `UNRESOLVED_PLACEHOLDER` / `INVALID_CONTENT_TYPE` | Every `{{placeholder}}` in `body_template` must appear in `secrets[]` (and vice versa), with `Content-Type` set to UTF-8 `application/x-www-form-urlencoded` or `application/json`. |
+| Something looks broken | Run `BaseVault doctor` (or `Secrets doctor`). It checks Node, binaries, `0700`/`0600` permissions, daemon reachability, 8 skill installs, and harness configs without reading secret values. |
+| Browser tab does not open (Linux/macOS/container/ChromeOS) | Run `BaseVault --no-browser` to start without a browser, or `Secrets status` to print the exact `http://127.0.0.1:<port>/` URL and open it manually. |
+| `Agent token (input hidden)` never appears | Non-interactive shell with no TTY. Pass `--token-file <path>` (`0600`) or `SECRETS_AGENT_TOKEN`. |
+| Agent says the server is missing | Restart the client after `Secrets connect`, and run `BaseVault doctor` to confirm its config entry. |
+| `Vault unavailable` | The daemon is not running. Run `BaseVault` (or `Secrets`), then unlock. |
+| Harness has no project config | Use `--scope user` (Windsurf, Cline, and Roo are user-only; other harnesses write `--scope project` and auto-exclude via `.git/info/exclude`). |
+| OpenCode uses `.jsonc` | Run `Secrets connect opencode --print --with-token` (or paste into `<PASTE_YOUR_SVA_TOKEN_HERE>`) so comments are preserved. |
 
 More: [HARNESS-SETUP.md](HARNESS-SETUP.md) and [USER-MANUAL.md](USER-MANUAL.md).

@@ -14,19 +14,28 @@ Install the CLI first with `./install.sh`. The command is linked at
 Every harness accepts the same token options:
 
 ```bash
-Secrets connect cursor                 # hidden TTY prompt (recommended)
-Secrets connect cursor --token sva_... # visible in shell history
-Secrets connect cursor --token-file ~/.config/secrets/token
-SECRETS_AGENT_TOKEN=sva_... Secrets connect cursor
+Secrets connect cursor                 # hidden TTY prompt (default & safest; stays out of shell history)
+Secrets connect cursor --token-file ~/.config/secrets/token   # requires strict 0600 (owner-only)
+SECRETS_AGENT_TOKEN=sva_... Secrets connect cursor            # inherited from orchestrator env
+# Only when opted into in a shell you control:
+Secrets connect cursor --token sva_...
 ```
 
 Use `--scope project` for repositories that should carry their own config
 (when run inside a Git repository, BaseVault automatically adds the target file
-to `.git/info/exclude` if not already ignored), and `--print` to emit a
-redacted snippet instead of writing a file (add `--with-token` to `--print`
-only if you explicitly want the real token printed). `--token-file` requires
-strict `0600` permissions. `--no-verify` skips the post-write MCP handshake;
+to `.git/info/exclude` if not already ignored and prints a notice), and
+`--print` to emit a redacted `<PASTE_YOUR_SVA_TOKEN_HERE>` snippet instead of
+writing a file (add `--with-token` to `--print` only if you explicitly want the
+live token printed). `--token-file` requires strict `0600` permissions (zero
+group or world bits). `--no-verify` skips the post-write MCP handshake;
 verification is on by default.
+
+## Consumer boundary
+
+When using BaseVault from another repository or project, never modify
+BaseVault's installed runtime, state files (`vault.json`, `daemon.json`), daemon
+process, or harness security checks—if a credential or origin is missing, ask
+the human to update it in the BaseVault web UI or issue a scoped token.
 
 ## OpenCode
 

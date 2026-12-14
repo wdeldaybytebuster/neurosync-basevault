@@ -44,6 +44,7 @@ async function assertInstalledTree(appDir) {
   await fs.access(path.join(appDir, 'bin/secrets.mjs'));
   await fs.access(path.join(appDir, 'package.json'));
   await fs.access(path.join(appDir, 'src/mcp.mjs'));
+  await fs.access(path.join(appDir, 'src/mcp-guide.mjs'));
   await fs.access(path.join(appDir, 'public/index.html'));
 }
 

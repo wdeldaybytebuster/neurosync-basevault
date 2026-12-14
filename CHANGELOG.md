@@ -4,10 +4,28 @@ All notable changes to NeuroSync BaseVault are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 This project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
-The package version is `3.1.0`; `v3.1.0-beta.2` is the current public Beta release label
+The package version is `3.1.0`; `v3.1.0-beta.3` is the current public Beta release label
 for the same code. The encrypted vault schema remains `v2`.
 
 ## [Unreleased]
+
+## [3.1.0-beta.3] - 2026-12-14
+
+### Added
+
+- Self-documenting MCP discovery backed by `src/mcp-guide.mjs`:
+  - `resources/list` and `resources/read` expose `basevault://guide/how-it-works` (`text/markdown`) with the complete architecture, 5-tool workflows, multi-secret form/JSON `body_template` recipes, error-recovery cookbook, and consumer boundary.
+  - `prompts/list` and `prompts/get` expose `basevault_how_it_works` to load the full operating guide into an agent session.
+- Plain-English newcomer explanations (*Allowed Origins*, *Body Templates*) and a **Common Errors & Instant Fixes** table in `docs/QUICKSTART.md`, linked across `README.md`, `docs/USER-MANUAL.md`, and `docs/HARNESS-SETUP.md`.
+
+### Changed
+
+- Upgraded `initialize.instructions`, `skills/secrets-vault/SKILL.md`, `skills/secrets-vault/references/HARNESS_CONFIGS.md`, and `llms-install.md` with complete 5-tool + multi-secret body template recipes, error recovery, and hidden-prompt setup hygiene.
+- Refreshed `docs/assets/social-preview.svg` / `docs/assets/social-preview.png` (`1280×640`, `v3.1 PUBLIC BETA · MIT · ZERO DEPS`) and recaptured `docs/assets/05-agent-token-connect.png` (`2880×1800`) showing the `Secrets connect` hidden-prompt default and opt-in `--token` checkbox.
+
+### Security
+
+- Added explicit **Strict Consumer Boundary (Do Not Modify BaseVault)** guardrails across `initialize.instructions`, `basevault://guide/how-it-works`, and all 8 auto-installed skills prohibiting agents in other repositories from modifying BaseVault's install, vault state, daemon, or security checks (allowing source edits only when explicitly developing or forking BaseVault's own repository under the MIT license).
 
 ## [3.1.0-beta.2] - 2026-12-14
 
@@ -85,7 +103,8 @@ for the same code. The encrypted vault schema remains `v2`.
 - Passphrase and 256-bit key-code unlock, per-agent scoped tokens, exact-origin
   allowlists, and encrypted backups.
 
-[Unreleased]: https://github.com/wdeldaybytebuster/neurosync-basevault/compare/v3.1.0-beta.2...HEAD
+[Unreleased]: https://github.com/wdeldaybytebuster/neurosync-basevault/compare/v3.1.0-beta.3...HEAD
+[3.1.0-beta.3]: https://github.com/wdeldaybytebuster/neurosync-basevault/releases/tag/v3.1.0-beta.3
 [3.1.0-beta.2]: https://github.com/wdeldaybytebuster/neurosync-basevault/releases/tag/v3.1.0-beta.2
 [3.1.0-beta.1]: https://github.com/wdeldaybytebuster/neurosync-basevault/releases/tag/v3.1.0-beta.1
 [3.1.0]: https://github.com/wdeldaybytebuster/neurosync-basevault/releases/tag/v3.1.0

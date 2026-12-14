@@ -96,10 +96,17 @@ rotations are serialized via an explicit mutex and master-key generation check.
 The MCP server is a stdio JSON-RPC process that reads `daemon.json` and forwards
 calls. It has no reveal, export, list-values, or arbitrary-command tool.
 
-- `use_secret_http` makes one request to an allowlisted origin and returns the
+- **Self-documenting read-only manual & strict consumer boundary:** `initialize.instructions`,
+  MCP resource `basevault://guide/how-it-works` (`resources/list`, `resources/read`),
+  MCP prompt `basevault_how_it_works` (`prompts/list`, `prompts/get`), and the
+  auto-installed `secrets-vault` skill explicitly instruct agents in other repos
+  never to modify BaseVault's install/state/security checks or fall back to `.env`/chat plaintext.
+- `use_secret_http` makes one request to an allowlisted origin (*which exact
+  `scheme://host[:port]` sites may receive a key*) and returns the
   response, not the credential. In addition to single-header injection, it
-  supports `body_template` + `secrets` (up to 16 secrets) for
-  `application/x-www-form-urlencoded` and `application/json` bodies:
+  supports **Body Templates** (`body_template` + `secrets`, up to 16 secrets — sending
+  multiple keys in an `application/x-www-form-urlencoded` or `application/json` body
+  without exposing them to the agent):
   - Authorization across every referenced secret is atomic before decryption or
     network I/O (any missing secret or unallowlisted origin aborts the whole
     request).

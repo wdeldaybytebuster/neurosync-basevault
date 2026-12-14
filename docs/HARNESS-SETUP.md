@@ -39,10 +39,10 @@ All harnesses accept the same sources, in this order:
 
 | Source | Use when |
 | --- | --- |
-| `--token sva_...` | Opt-in inline flag in a shell you control; clear history afterwards |
-| `--token-file <path>` | A file with strict `0600` permissions (no group or world bits) |
+| Hidden TTY prompt | **Default** when none of the sources below is set (and default copied UI command — keeps tokens out of shell history) |
+| `--token-file <path>` | A secret manager wrote a file with strict `0600` permissions (owner read/write only; zero group or world bits) |
 | `SECRETS_AGENT_TOKEN` | An orchestrator injects the environment |
-| Hidden TTY prompt | Default when none of the above is set (also the UI default command) |
+| `--token sva_...` | Opt-in inline flag in a shell you control; clear history afterwards |
 
 ```bash
 Secrets connect cursor
@@ -67,8 +67,9 @@ Secrets connect codex --print
   one (`opencode`, `claude`, `cursor`, `antigravity`/`agy`, `codex`, `freebuff`,
   `qwen`, `vscode`/`copilot`, `zed`). Inside a Git repository, BaseVault
   automatically appends newly written project-scope files to `.git/info/exclude`
-  if not already ignored (and prints a notice); Windsurf, Cline, and Roo are
-  user-only.
+  (Git's local-only ignore file, which keeps private configs untracked without
+  dirtying your tracked `.gitignore`) if not already ignored (and prints a
+  notice); Windsurf, Cline, and Roo are user-only.
 - `--path` overrides the resolved file. It accepts `~` expansion.
 - `--print` writes nothing; it prints the snippet for the selected harness
   with `<PASTE_YOUR_SVA_TOKEN_HERE>` (even if `SECRETS_AGENT_TOKEN` is set),
@@ -401,8 +402,9 @@ Secrets connect cursor --print     # inspect first
 Secrets connect cursor             # write + verify
 ```
 
-Backups are named `<file>.bak-<UTC timestamp>-<pid>` with mode `0600`. To roll
-back, stop the client, move the backup over the config file, and restart.
+Backups are named `<file>.bak-<UTC timestamp>-<pid>` with mode `0600` (owner
+read/write only). To roll back, stop the client, move the backup over the config
+file, and restart. More fixes: [Common Errors & Instant Fixes](QUICKSTART.md#common-errors--instant-fixes).
 
 Then ask the client to call `vault_status`. A connected server returns the vault
 state; a locked vault returns `locked: true`, which only the human can clear in

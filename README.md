@@ -12,13 +12,13 @@
 
 <p align="center">
   <a href="https://github.com/wdeldaybytebuster/neurosync-basevault/actions/workflows/ci.yml"><img src="https://github.com/wdeldaybytebuster/neurosync-basevault/actions/workflows/ci.yml/badge.svg" alt="CI status" /></a>
-  <img src="https://img.shields.io/badge/version-v3.1.0--beta.2-D4AF37" alt="v3.1.0-beta.2" />
+  <img src="https://img.shields.io/badge/version-v3.1.0--beta.3-D4AF37" alt="v3.1.0-beta.3" />
   <img src="https://img.shields.io/badge/license-MIT-10B981" alt="License MIT" />
   <img src="https://img.shields.io/badge/node-%3E%3D24-339933" alt="Node.js 24 or newer" />
   <img src="https://img.shields.io/badge/dependencies-0-08090C" alt="Zero runtime dependencies" />
 </p>
 
-> **Public Beta `v3.1.0-beta.2` · Open-Core.** The Core is permanently MIT.
+> **Public Beta `v3.1.0-beta.3` · Open-Core.** The Core is permanently MIT.
 > Testing the Beta? [Send feedback](https://github.com/wdeldaybytebuster/neurosync-basevault/issues/new?template=beta_feedback.yml)
 > and [star the repository](https://github.com/wdeldaybytebuster/neurosync-basevault)
 > so other developers and agents can find it.
@@ -33,7 +33,7 @@
 
 *The collapsible 3-pane cockpit (`[` / `]`) with a live audit inspector on the right. Demo data only.*
 
-**Package `v3.1.0` · Public Beta `v3.1.0-beta.2` · Vault schema `v2`**
+**Package `v3.1.0` · Public Beta `v3.1.0-beta.3` · Vault schema `v2`**
 
 Your agent gets a credential **by name**, never by value. HTTP calls and private
 git clones are proxied through a loopback daemon that decrypts the secret, injects
@@ -44,7 +44,8 @@ enters the model context, the MCP transcript, or your source tree.
 - **Zero runtime dependencies** — Node.js 24 `node:crypto`, `node:http`, and a stdio JSON-RPC loop
 - **Loopback-only** web UI and MCP bridge on an ephemeral port
 - **Per-agent tokens** scoped to projects, stored as hashes, revocable in the UI
-- **Exact-origin allowlists** per secret; no wildcards
+- **Exact-origin allowlists** (*Allowed Origins* = which exact `scheme://host[:port]` websites or APIs are allowed to receive a key; no wildcards)
+- **Self-documenting MCP & agent boundary** — exposes its built-in guide via MCP resource `basevault://guide/how-it-works` and prompt `basevault_how_it_works`, and ships with strict non-modification guardrails in its auto-installed skills
 - **No reveal tool over MCP** — values can only be revealed in the browser after a fresh credential check
 - **One-command setup** for OpenCode, Claude Code, Cursor, Antigravity (`agy`), Windsurf, Cline, Roo Code, Codex CLI, Freebuff, Qwen Code, VS Code / GitHub Copilot (`copilot`), Zed, and Generic MCP clients
 
@@ -129,7 +130,7 @@ or either command link fails.
 7. Run `BaseVault doctor` to confirm Node, install, permissions, daemon,
    skills, and harness config are healthy.
 
-Full walkthrough: [docs/QUICKSTART.md](docs/QUICKSTART.md).
+Quickstart and common error fixes: [docs/QUICKSTART.md](docs/QUICKSTART.md#common-errors--instant-fixes).
 
 ## Connect a harness
 
@@ -194,12 +195,17 @@ git_clone {
 `use_secret_http` sends one request to an allowlisted origin. It supports header
 injection (`header_name` defaults to `Authorization`, `value_prefix` defaults to
 `Bearer `; raw keys use `header_name: "X-API-Key"` with `value_prefix: ""`),
-multi-secret form/JSON body template injection (`body_template` + `secrets`
-with `Content-Type` `application/x-www-form-urlencoded` or `application/json`,
-up to 16 secrets per request), or both combined. Every referenced secret must
-allow the target origin, and raw plus URL/JSON-encoded secret variants are
-redacted from responses. Query-string keys, HTTP Basic, AWS SigV4, multi-request
-OAuth device flow, and git push are unsupported.
+**Body Templates** (`body_template` + `secrets` — send multiple keys in a
+`application/x-www-form-urlencoded` or `application/json` request body such as
+an OAuth 2.0 refresh without showing them to the agent, up to 16 secrets per
+request), or both combined. Every referenced secret must allow the target
+origin, and raw plus URL/JSON-encoded secret variants are redacted from
+responses. Query-string keys, HTTP Basic, AWS SigV4, multi-request OAuth device
+flow, and git push are unsupported.
+
+Agents can read the complete built-in manual and error recovery rules directly
+through MCP resource `basevault://guide/how-it-works` or prompt
+`basevault_how_it_works`.
 
 ## Security at a glance
 
@@ -269,7 +275,7 @@ server. There is no inactivity auto-lock of the daemon key — lock explicitly.
 
 ## Documentation
 
-- [Quickstart](docs/QUICKSTART.md)
+- [Quickstart & Common Errors](docs/QUICKSTART.md#common-errors--instant-fixes)
 - [Harness setup](docs/HARNESS-SETUP.md)
 - [User manual](docs/USER-MANUAL.md)
 - [Security model](docs/SECURITY-MODEL.md)

@@ -136,22 +136,33 @@ test('root MCP manifests use portable commands and a placeholder token', async (
   assert.equal(server.packages, undefined);
 });
 
-test('the portable skill documents every MCP tool and the no-plaintext rule', async () => {
+test('the portable skill and built-in MCP guide document every tool, the no-plaintext rule, and the consumer non-modification boundary', async () => {
   const skill = await fs.readFile(
     path.join(ROOT, 'skills', 'secrets-vault', 'SKILL.md'),
     'utf8',
   );
-  for (const tool of [
-    'vault_status',
-    'list_secrets',
-    'use_secret_http',
-    'git_clone',
-    'lock_vault',
+  const guideSource = await fs.readFile(path.join(ROOT, 'src', 'mcp-guide.mjs'), 'utf8');
+  for (const [label, text] of [
+    ['skills/secrets-vault/SKILL.md', skill],
+    ['src/mcp-guide.mjs', guideSource],
   ]) {
-    assert.ok(skill.includes(tool), `skill must mention ${tool}`);
+    for (const tool of [
+      'vault_status',
+      'list_secrets',
+      'use_secret_http',
+      'git_clone',
+      'lock_vault',
+    ]) {
+      assert.ok(text.includes(tool), `${label} must mention ${tool}`);
+    }
+    assert.ok(text.includes('basevault://guide/how-it-works'), `${label} must reference guide URI`);
+    assert.match(text, /never ask the human to paste a secret/i, label);
+    assert.match(text, /immutable local security boundary/i, label);
+    assert.match(text, /~\/\.local\/share\/secrets-manager/, label);
+    assert.match(text, /~\/\.local\/state\/secrets-manager/, label);
+    assert.match(text, /MIT license/i, label);
+    assert.doesNotMatch(text, /sva_[A-Za-z0-9_-]{20,}/, label);
   }
-  assert.match(skill, /never ask the human to paste a secret/i);
-  assert.doesNotMatch(skill, /sva_[A-Za-z0-9_-]{20,}/);
 });
 
 test('README, HARNESS-SETUP, and HARNESS_CONFIGS document every supported harness and alias', async () => {
@@ -310,6 +321,9 @@ test('marketplace manifests, install guide, funding, and SVG assets are portable
       assert.ok(svg.includes(color), `${name} must use ${color}`);
     }
     assert.doesNotMatch(svg, /<filter|<script|onload=|<image|xlink:href|href="http/i, name);
+    if (name === 'social-preview.svg') {
+      assert.ok(svg.includes('v3.1 PUBLIC BETA · MIT · ZERO DEPS'));
+    }
   }
 
   // Brand PNGs are the GitHub-ready exports of the two SVGs above.
