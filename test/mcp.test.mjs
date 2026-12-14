@@ -193,6 +193,12 @@ test('stdio MCP forwards initialize, tools/list and tools/call end to end', asyn
     assert.match(project.description, /null/, name);
   }
 
+  const useSchema = byName.get('use_secret_http').inputSchema;
+  assert.deepEqual(useSchema.required, ['url']);
+  assert.equal(useSchema.properties.body_template.type, 'string');
+  assert.equal(useSchema.properties.secrets.type, 'array');
+  assert.equal(useSchema.properties.secrets.maxItems, 16);
+
   const status = payloadOf(await mcp.rpc('tools/call', { name: 'vault_status', arguments: {} }));
   assert.equal(status.vaultExists, true);
   assert.equal(status.locked, false);
@@ -329,4 +335,83 @@ test('an unknown protocol version falls back to 2024-11-05', async (t) => {
   const mcp = startMcp(t, { dataDir });
   const reply = await mcp.rpc('initialize', { protocolVersion: '2099-01-01' });
   assert.equal(reply.result.protocolVersion, '2024-11-05');
+});
+
+test('use_secret_http injects multi-secret form bodies over stdio without secret_name', async (t) => {
+  const { daemon, dataDir } = await makeDaemon(t);
+  const browser = await makeBrowser(daemon.url);
+  await browser.request('/api/setup', {
+    method: 'POST',
+    body: { method: 'passphrase', passphrase: 'mcp form injection passphrase' },
+  });
+
+  let receivedBody = '';
+  let receivedAuth = null;
+  const targetServer = http.createServer((req, res) => {
+    receivedAuth = req.headers.authorization;
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      receivedBody = Buffer.concat(chunks).toString('utf8');
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, echo: receivedBody }));
+    });
+  });
+  await new Promise((resolve) => targetServer.listen(0, '127.0.0.1', resolve));
+  const targetOrigin = `http://127.0.0.1:${targetServer.address().port}`;
+  t.after(() => new Promise((resolve) => targetServer.close(resolve)));
+
+  const values = {
+    CLIENT_ID: 'stdio-client-id',
+    CLIENT_SECRET: 'stdio-sec&ret=1',
+    REFRESH_TOKEN: 'stdio-refresh+tok',
+  };
+  for (const [name, value] of Object.entries(values)) {
+    const res = await browser.request('/api/secrets', {
+      method: 'POST',
+      body: { name, value, projectId: null, allowedOrigins: [targetOrigin] },
+    });
+    assert.equal(res.status, 200);
+  }
+
+  const createdAgent = await browser.request('/api/agents', {
+    method: 'POST',
+    body: { name: 'mcp-form-agent', projects: [] },
+  });
+  assert.equal(createdAgent.status, 200);
+
+  const mcp = startMcp(t, { dataDir, agentToken: createdAgent.data.token });
+  await mcp.rpc('initialize', { protocolVersion: '2024-11-05' });
+
+  const reply = payloadOf(
+    await mcp.rpc('tools/call', {
+      name: 'use_secret_http',
+      arguments: {
+        url: `${targetOrigin}/token`,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        secrets: [
+          { name: 'CLIENT_ID', placeholder: '{{client_id}}' },
+          { name: 'CLIENT_SECRET', placeholder: '{{client_secret}}' },
+          { name: 'REFRESH_TOKEN', placeholder: '{{refresh_token}}', value_prefix: 'tok:' },
+        ],
+        body_template:
+          'grant_type=refresh_token&client_id={{client_id}}&client_secret={{client_secret}}&refresh_token={{refresh_token}}',
+      },
+    }),
+  );
+
+  assert.equal(reply.status, 200);
+  assert.equal(receivedAuth, undefined);
+  const params = new URLSearchParams(receivedBody);
+  assert.equal(params.get('grant_type'), 'refresh_token');
+  assert.equal(params.get('client_id'), values.CLIENT_ID);
+  assert.equal(params.get('client_secret'), values.CLIENT_SECRET);
+  assert.equal(params.get('refresh_token'), `tok:${values.REFRESH_TOKEN}`);
+
+  for (const val of Object.values(values)) {
+    assert.equal(reply.body.includes(val), false);
+    assert.equal(reply.body.includes(encodeURIComponent(val)), false);
+  }
+  assert.match(reply.body, /\[REDACTED\]/);
 });

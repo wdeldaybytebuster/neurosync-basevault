@@ -96,6 +96,12 @@ test('.gitignore excludes vault state and local runtime artifacts', async () => 
     '.agent/',
     '.agents/',
     '.gitnexus/',
+    '.mcp.json',
+    '.cursor/',
+    '.codex/',
+    '.qwen/',
+    '.zed/',
+    'opencode.json',
   ]) {
     assert.ok(text.includes(entry), `.gitignore must include ${entry}`);
   }

@@ -112,8 +112,9 @@ Qwen Code, VS Code / GitHub Copilot (`copilot`), Zed, and Generic / Other Harnes
 (with a `json`/`toml`/`yaml` snippet format picker). The options come from the
 same list the CLI uses, so all 13 targets stay in sync. It displays:
 
-- a one-shot terminal command (containing `--token <sva_...>`) for copy-paste in
-  a shell you control, and
+- a hidden-prompt terminal command (`Secrets connect <harness>`) by default so
+  tokens never enter shell history or process listings (plus an explicit opt-in
+  toggle if you specifically want an inline `--token` flag), and
 - a natural-language setup prompt that deliberately contains no token: hand it
   to the agent, which runs `Secrets connect <harness>` (or
   `Secrets connect generic --path <file>` / `--print --format json|toml|yaml`)
@@ -217,13 +218,39 @@ proxied operation.
 `use_secret_http` rules:
 
 - HTTPS only, except literal loopback addresses.
-- The secret is sent only to its allowlisted origin.
-- `header_name` defaults to `Authorization`; `value_prefix` defaults to
-  `Bearer `. Raw keys use `header_name: "X-API-Key"` and `value_prefix: ""`.
-- GET/HEAD cannot carry a body. Bodies and responses over 64 KiB are refused or
-  truncated.
+- Every referenced secret is authorized atomically before decrypting or
+  connecting and must allow the target origin.
+- **Header mode:** `secret_name` + optional `header_name` (defaults to
+  `Authorization`) and `value_prefix` (defaults to `Bearer `). Raw keys use
+  `header_name: "X-API-Key"` and `value_prefix: ""`.
+- **Body / form template mode:** omit `secret_name` (or combine header + body)
+  and pass `body_template`, `secrets` (up to 16 `{ name, placeholder, value_prefix? }`
+  entries), and `headers["Content-Type"]` set to
+  `"application/x-www-form-urlencoded"` or `"application/json"`. Placeholders
+  are substituted in a single pass with strict URL-encoding or JSON escaping
+  (inside quoted strings).
+- GET/HEAD cannot carry `body` or `body_template`. Duplicate headers are
+  rejected, bodies and responses over 64 KiB are refused or truncated, and raw
+  plus encoded variants of every injected secret are redacted from responses.
 - One request per call. Query-string auth, HTTP Basic, AWS SigV4, OAuth device
   flow, and multi-request protocols are unsupported.
+
+Example 3-secret OAuth 2.0 `refresh_token` call:
+
+```json
+{
+  "project": "acme-api",
+  "url": "https://oauth2.example.com/token",
+  "method": "POST",
+  "headers": { "Content-Type": "application/x-www-form-urlencoded" },
+  "secrets": [
+    { "name": "OAUTH_CLIENT_ID", "placeholder": "{{client_id}}" },
+    { "name": "OAUTH_CLIENT_SECRET", "placeholder": "{{client_secret}}" },
+    { "name": "OAUTH_REFRESH_TOKEN", "placeholder": "{{refresh_token}}" }
+  ],
+  "body_template": "grant_type=refresh_token&client_id={{client_id}}&client_secret={{client_secret}}&refresh_token={{refresh_token}}"
+}
+```
 
 `git_clone` rules:
 

@@ -262,6 +262,8 @@ export function parseConnectArgs(args, { env = process.env } = {}) {
       options.format = expanded[++i];
     } else if (arg === '--print') {
       options.print = true;
+    } else if (arg === '--with-token') {
+      options.withToken = true;
     } else if (arg === '--no-verify') {
       options.verify = false;
     } else if (arg === '--list') {
@@ -356,18 +358,44 @@ function promptHidden(promptText) {
   });
 }
 
+function cleanConnectEnv(env = process.env) {
+  const cleaned = { ...env };
+  delete cleaned.SECRETS_AGENT_TOKEN;
+  return cleaned;
+}
+
 export async function resolveToken(options, { env = process.env } = {}) {
   if (options.token !== undefined && options.tokenFile !== undefined) {
     throw new Error('Use either --token or --token-file, not both.');
+  }
+  if (options.print && !options.withToken) {
+    return TOKEN_PLACEHOLDER;
   }
   if (options.token !== undefined) return validateToken(options.token);
   if (options.tokenFile !== undefined) {
     const file = expandUser(options.tokenFile, env);
     let value;
+    let handle = null;
     try {
-      value = await fsp.readFile(file, 'utf8');
-    } catch {
+      handle = await fsp.open(file, 'r');
+      const stat = await handle.stat();
+      if (!stat.isFile()) {
+        throw new Error(`Token path ${file} is not a regular file.`);
+      }
+      if (process.platform !== 'win32' && (stat.mode & 0o077) !== 0) {
+        const mode = `0${(stat.mode & 0o777).toString(8).padStart(3, '0')}`;
+        throw new Error(
+          `Refusing to read token file ${file} with mode ${mode}; set permissions to 0600 (chmod 600 ${file}).`,
+        );
+      }
+      value = await handle.readFile('utf8');
+    } catch (error) {
+      if (error?.message?.startsWith('Refusing to read token file') || error?.message?.startsWith('Token path ')) {
+        throw error;
+      }
       throw new Error(`Cannot read the token file ${file}.`);
+    } finally {
+      if (handle) await handle.close().catch(() => {});
     }
     return validateToken(value);
   }
@@ -434,7 +462,7 @@ function opencodeVersion(env) {
   const result = spawnSync('opencode', ['--version'], {
     encoding: 'utf8',
     timeout: 2500,
-    env,
+    env: cleanConnectEnv(env),
     stdio: ['ignore', 'pipe', 'ignore'],
   });
   if (result.error || result.status !== 0) return null;
@@ -714,6 +742,69 @@ function printHarnessList({ env = process.env, cwd = process.cwd() } = {}) {
   console.log('generic            (print / --path) --print --format json|toml|yaml');
 }
 
+export async function ensureGitExclude(targetFile, { env = process.env } = {}) {
+  const gitEnv = cleanConnectEnv(env);
+  const dir = path.dirname(targetFile);
+  const topRes = spawnSync('git', ['rev-parse', '--show-toplevel'], {
+    cwd: dir,
+    encoding: 'utf8',
+    timeout: 2500,
+    env: gitEnv,
+    stdio: ['ignore', 'pipe', 'ignore'],
+  });
+  if (topRes.error || topRes.status !== 0) {
+    return { excluded: false, reason: 'not-git' };
+  }
+  const repoRootRaw = String(topRes.stdout || '').trim();
+  if (!repoRootRaw) return { excluded: false, reason: 'not-git' };
+
+  const repoRoot = await fsp.realpath(repoRootRaw).catch(() => path.resolve(repoRootRaw));
+  const resolvedTarget = await fsp.realpath(targetFile).catch(() => path.resolve(targetFile));
+  const rel = path.relative(repoRoot, resolvedTarget);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+    return { excluded: false, reason: 'outside-repo' };
+  }
+  const pattern = rel.split(path.sep).join('/');
+
+  const ignoredRes = spawnSync('git', ['check-ignore', '-q', '--', pattern], {
+    cwd: repoRoot,
+    encoding: 'utf8',
+    timeout: 2500,
+    env: gitEnv,
+    stdio: ['ignore', 'ignore', 'ignore'],
+  });
+  if (!ignoredRes.error && ignoredRes.status === 0) {
+    return { excluded: false, alreadyIgnored: true, pattern };
+  }
+
+  const excludePathRes = spawnSync('git', ['rev-parse', '--git-path', 'info/exclude'], {
+    cwd: repoRoot,
+    encoding: 'utf8',
+    timeout: 2500,
+    env: gitEnv,
+    stdio: ['ignore', 'pipe', 'ignore'],
+  });
+  if (excludePathRes.error || excludePathRes.status !== 0) {
+    return { excluded: false, reason: 'no-exclude-path' };
+  }
+  const excludeRel = String(excludePathRes.stdout || '').trim();
+  if (!excludeRel) return { excluded: false, reason: 'no-exclude-path' };
+  const excludeFile = path.isAbsolute(excludeRel)
+    ? excludeRel
+    : path.resolve(repoRoot, excludeRel);
+
+  const existing = await fsp.readFile(excludeFile, 'utf8').catch(() => '');
+  const lines = existing.split(/\r?\n/).map((line) => line.trim());
+  if (lines.includes(pattern) || lines.includes(`/${pattern}`)) {
+    return { excluded: false, alreadyIgnored: true, pattern };
+  }
+
+  await fsp.mkdir(path.dirname(excludeFile), { recursive: true });
+  const prefix = existing.length > 0 && !existing.endsWith('\n') ? '\n' : '';
+  await fsp.appendFile(excludeFile, `${prefix}${pattern}\n`, 'utf8');
+  return { excluded: true, excludeFile, pattern };
+}
+
 function printUsage() {
   console.log(`Usage: Secrets connect <harness> [options]
 
@@ -721,10 +812,11 @@ Harnesses: ${HARNESS_IDS.join(', ')} (aliases: agy -> antigravity, copilot -> vs
 
 Options:
   --token <sva_...>       Agent token (otherwise --token-file, SECRETS_AGENT_TOKEN, or a hidden prompt)
-  --token-file <path>     Read the agent token from a file
+  --token-file <path>     Read the agent token from a 0600 file
   --scope user|project    Which configuration to update (default: user)
   --path <file>           Override the configuration path
-  --print                 Print a snippet instead of writing a file
+  --print                 Print a snippet (redacted placeholder by default)
+  --with-token            Include the real token in --print output
   --format json|toml|yaml Snippet format for --print (generic harness)
   --no-verify             Skip the post-write MCP handshake
   --list                  List supported harnesses and their default paths
@@ -847,7 +939,16 @@ export async function connectCommand(args, { env = process.env, cwd = process.cw
 
   if (options.print) {
     if (token === TOKEN_PLACEHOLDER) {
-      console.error('No token supplied; the snippet contains a placeholder.');
+      if (
+        !options.withToken &&
+        (options.token !== undefined ||
+          options.tokenFile !== undefined ||
+          Boolean(env.SECRETS_AGENT_TOKEN))
+      ) {
+        console.error('Token redacted in --print output; pass --with-token to include the real token.');
+      } else {
+        console.error('No token supplied; the snippet contains a placeholder.');
+      }
     }
     const format = options.format ?? (options.harness === 'generic' ? 'json' : harness.format);
     if (options.harness === 'opencode') {
@@ -924,6 +1025,12 @@ export async function connectCommand(args, { env = process.env, cwd = process.cw
   }
 
   console.log(`Configured ${harness.label} (${options.scope}): ${file}`);
+  if (options.scope === 'project') {
+    const excludeResult = await ensureGitExclude(target, { env });
+    if (excludeResult.excluded) {
+      console.log(`Excluded ${excludeResult.pattern} from git via ${excludeResult.excludeFile}`);
+    }
+  }
   if (backup) console.log(`Backup: ${backup}`);
   if (options.verify) console.log('Verified: MCP handshake and tools/list succeeded.');
   console.log(harness.next);

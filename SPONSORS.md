@@ -28,7 +28,7 @@ Sponsorships pay for the work that keeps a security tool healthy:
 
 ## Founding Beta recognition
 
-The public Beta (`v3.1.0-beta.1`) is the first community release. Sponsors who
+The public Beta series (starting with `v3.1.0-beta.1`, currently `v3.1.0-beta.2`) is the first community release. Sponsors who
 join during the Beta are listed as **Founding Beta Sponsors** in this file and in
 the release notes, unless they ask to stay anonymous.
 

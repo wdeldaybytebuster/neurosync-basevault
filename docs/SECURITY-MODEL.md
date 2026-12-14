@@ -51,8 +51,9 @@ vault, but anyone who can read the file can see its structure and destinations.
 
 - **Passphrase** — scrypt, random 16-byte salt, `N=65536`, `r=8`, `p=1`,
   32-byte output, `maxmem` 128 MiB. Stored parameters are validated on load
-  (minimum `2^14`, maximum `2^18`) so a tampered file cannot silently weaken or
-  exhaust the KDF. Passphrases are 12–4096 characters.
+  (minimum `2^14`, maximum `2^16` matching the 128 MiB memory ceiling) so a
+  tampered file cannot silently weaken or exhaust the KDF. Passphrases are
+  12–4096 characters.
 - **Key code** — 32 random bytes encoded as Crockford-style base32 with an
   `SVK1-` prefix, then HKDF-SHA256 with a random 16-byte salt. Input ignores
   dashes/whitespace and normalizes `I`/`L`→`1`, `O`→`0`.
@@ -62,7 +63,10 @@ key code is returned once at creation or regeneration and never stored in
 plaintext.
 
 Unlock and step-up attempts are rate-limited per session and globally, and only
-one scrypt verification runs at a time.
+one scrypt verification runs at a time. A monotonic lock-generation counter is
+checked after every async `scrypt` wait so a concurrent lock prevents in-flight
+`unlock` or `/api/step-up` calls from installing keys or tokens. Credential
+rotations are serialized via an explicit mutex and master-key generation check.
 
 ## Runtime
 
@@ -77,11 +81,15 @@ one scrypt verification runs at a time.
 - MCP access uses a separate random 256-bit capability token in `daemon.json`
   (`0600`). Agent authorization uses hashed per-agent tokens in MAC-protected
   metadata, never cwd or client name.
-- Explicit lock wipes the key buffer (`fill(0)`) and drains in-flight decrypting
-  calls under a 60-second bound (`LOCKING` state). There is no inactivity
-  auto-lock of the daemon key.
+- Explicit lock wipes the key buffer (`fill(0)`), bumps the lock generation,
+  invalidates pending step-up tokens/sessions, and drains in-flight decrypting
+  calls under a 60-second bound (`LOCKING` state). Browser tabs synchronize
+  locks via `BroadcastChannel` and clear reveal state (plus focused clipboard
+  best-effort). There is no inactivity auto-lock of the daemon key.
 - State files are written atomically: temp file, file `fsync`, rename, parent
-  directory `fsync`, mode `0600`.
+  directory `fsync`, mode `0600`. `restore` holds `daemon.lock` (`O_EXCL`)
+  across validation and replacement; `stop` verifies process identity before
+  signaling or removing runtime files.
 
 ## MCP surface
 
@@ -89,12 +97,25 @@ The MCP server is a stdio JSON-RPC process that reads `daemon.json` and forwards
 calls. It has no reveal, export, list-values, or arbitrary-command tool.
 
 - `use_secret_http` makes one request to an allowlisted origin and returns the
-  response, not the credential.
+  response, not the credential. In addition to single-header injection, it
+  supports `body_template` + `secrets` (up to 16 secrets) for
+  `application/x-www-form-urlencoded` and `application/json` bodies:
+  - Authorization across every referenced secret is atomic before decryption or
+    network I/O (any missing secret or unallowlisted origin aborts the whole
+    request).
+  - Duplicate headers are rejected and `Content-Type` must explicitly allow UTF-8
+    form-urlencoded or JSON. JSON templates are parsed both before substitution
+    (ensuring placeholders stay inside quoted strings) and after substitution.
+  - Placeholders undergo single-pass substitution with strict encoding
+    (`encodeURIComponent` for form fields; `JSON.stringify(...).slice(1, -1)`
+    for JSON strings), preventing double-expansion and delimiter smuggling.
+  - Serialized wire payload buffers are zeroed (`fill(0)`) on settlement.
 - `git_clone` lets the vault run git itself with an isolated environment and
   HTTPS-only policy; the token is passed as the HTTPS password and never enters
   the agent context, git config, or disk.
-- Exact echoes of the credential in responses are redacted, but a destination
-  that transforms the value can still leak it — see the limits below.
+- Exact echoes of every injected credential — plus `encodeURIComponent`,
+  form-encoded (`+`), and JSON-escaped variants — are redacted longest-first in
+  responses, though a destination that transforms a value can still leak it.
 - Agent tokens are project-scoped. A project outside the approved list returns
   `403 PROJECT_NOT_ALLOWED`; Global-only calls are deterministic.
 
@@ -169,8 +190,11 @@ for git; HTTP responses are returned as-is, including 3xx.
   affected agent token.
 - Treat secret names and project names as non-secret metadata.
 - Use the hidden TTY prompt (not `--token`) whenever an agent runs
-  `Secrets connect`, so `sva_...` tokens never enter model transcripts. Keep
-  project-scoped MCP config files (`.mcp.json`, `.cursor/mcp.json`,
-  `.agents/mcp_config.json`, `.codex/config.toml`, `opencode.json`) out of
-  version control.
+  `Secrets connect`, so `sva_...` tokens never enter model transcripts. `--token-file`
+  requires strict `0600` permissions (zero group/other bits), `--print` redacts
+  tokens unless `--with-token` is passed, and unrelated child spawns strip
+  `SECRETS_AGENT_TOKEN`. Keep project-scoped MCP config files (`.mcp.json`,
+  `.cursor/mcp.json`, `.agents/mcp_config.json`, `.codex/config.toml`,
+  `opencode.json`, `.qwen/settings.json`, `.zed/settings.json`) out of version
+  control (automated via `.git/info/exclude` for `--scope project`).
 - Report vulnerabilities per [SECURITY.md](../SECURITY.md), not in a public issue.

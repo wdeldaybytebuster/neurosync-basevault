@@ -486,7 +486,8 @@ main {
   margin-bottom: 14px;
 }
 
-.field > span {
+.field > span,
+.field > label {
   font-size: 12px;
   font-weight: 650;
   letter-spacing: 0.02em;
@@ -514,9 +515,60 @@ textarea {
   line-height: 1.55;
 }
 
+.input-with-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.input-with-toggle input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.input-toggle {
+  flex: 0 0 auto;
+  border: 1px solid var(--line-strong);
+  background: var(--surface-soft);
+  color: var(--ink);
+  min-height: 36px;
+}
+
+.secret-mask-wrap {
+  position: relative;
+  border-radius: var(--radius-small);
+  background: var(--surface-soft);
+}
+
+.secret-mask-mirror {
+  position: absolute;
+  inset: 1px;
+  padding: 9px 11px;
+  font-family: var(--mono);
+  font-size: 13px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow: hidden;
+  pointer-events: none;
+  color: var(--ink);
+}
+
 textarea.masked {
-  -webkit-text-security: disc;
-  letter-spacing: 0.04em;
+  position: relative;
+  background: transparent;
+  color: transparent;
+  caret-color: var(--ink);
+}
+
+textarea.masked::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
+
+textarea.masked::selection {
+  color: transparent;
+  background: var(--accent-soft);
 }
 
 input:focus,

@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 import {
@@ -80,7 +80,33 @@ async function isHealthy(info) {
   }
 }
 
+function cleanChildEnv(env = process.env) {
+  const cleaned = { ...env };
+  delete cleaned.SECRETS_AGENT_TOKEN;
+  return cleaned;
+}
+
 function openBrowser(url) {
+  const childEnv = cleanChildEnv();
+  // macOS-specific early path
+  if (process.platform === 'darwin') {
+    const openCmd = findExecutable('open');
+    if (openCmd) {
+      try {
+        const child = spawn(openCmd, [url], {
+          detached: true,
+          stdio: 'ignore',
+          env: childEnv,
+        });
+        child.on('error', () => {});
+        child.unref();
+        return openCmd;
+      } catch {
+        // Fall through
+      }
+    }
+  }
+
   if (!process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) {
     return null;
   }
@@ -89,7 +115,11 @@ function openBrowser(url) {
     const executable = findExecutable(name);
     if (!executable) continue;
     try {
-      const child = spawn(executable, [url], { detached: true, stdio: 'ignore' });
+      const child = spawn(executable, [url], {
+        detached: true,
+        stdio: 'ignore',
+        env: childEnv,
+      });
       child.on('error', () => {});
       child.unref();
       return executable;
@@ -101,7 +131,11 @@ function openBrowser(url) {
   const xdgOpen = findExecutable('xdg-open');
   if (xdgOpen) {
     try {
-      const child = spawn(xdgOpen, [url], { detached: true, stdio: 'ignore' });
+      const child = spawn(xdgOpen, [url], {
+        detached: true,
+        stdio: 'ignore',
+        env: childEnv,
+      });
       child.on('error', () => {});
       child.unref();
       return xdgOpen;
@@ -446,43 +480,161 @@ async function auditCommand(options) {
   }
 }
 
-async function readDaemonPid(fallback) {
+async function readLockFile() {
   try {
-    const lock = JSON.parse(await fsp.readFile(lockPath(DATA_DIR), 'utf8'));
-    const pid = Number(lock?.pid);
-    if (Number.isInteger(pid) && pid > 0) return pid;
+    return JSON.parse(await fsp.readFile(lockPath(DATA_DIR), 'utf8'));
   } catch {
-    // Missing or malformed lock.
+    return null;
   }
-  return Number.isInteger(fallback) && fallback > 0 ? fallback : null;
 }
 
 function pidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
   try {
     process.kill(pid, 0);
-    return true;
   } catch (error) {
     return error.code === 'EPERM';
   }
+  if (process.platform === 'linux') {
+    try {
+      const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+      const closeParen = stat.lastIndexOf(')');
+      if (closeParen !== -1) {
+        const state = stat.slice(closeParen + 2).trim().split(/\s+/)[0];
+        if (state === 'Z' || state === 'X' || state === 'x') return false;
+      }
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
+function readLinuxProcStartTime(pid) {
+  if (process.platform !== 'linux' || !Number.isInteger(pid) || pid <= 0) return null;
+  try {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const closeParen = stat.lastIndexOf(')');
+    if (closeParen === -1) return null;
+    const fields = stat.slice(closeParen + 2).trim().split(/\s+/);
+    return fields[19] || null;
+  } catch {
+    return null;
+  }
+}
+
+function isProcessLikelyAlive(pid, expectedStartTime = null) {
+  if (!pidAlive(pid)) return false;
+  if (process.platform === 'linux' && expectedStartTime) {
+    const actual = readLinuxProcStartTime(pid);
+    if (actual !== null && actual !== String(expectedStartTime)) return false;
+  }
+  return true;
+}
+
+async function verifyDaemonProcess(pid, expectedStartTime = null) {
+  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) {
+    return { ok: false, alive: false, reason: 'invalid-pid' };
+  }
+  if (!pidAlive(pid)) {
+    return { ok: false, alive: false, reason: 'dead' };
+  }
+
+  if (process.platform === 'linux') {
+    let rawCmdline;
+    try {
+      rawCmdline = await fsp.readFile(`/proc/${pid}/cmdline`, 'utf8');
+    } catch (error) {
+      if (error?.code === 'ENOENT') {
+        return { ok: false, alive: false, reason: 'dead' };
+      }
+      return { ok: false, alive: true, reason: 'unreadable-proc' };
+    }
+    const args = rawCmdline.split('\0').filter(Boolean);
+    const matchesDaemon = args.some(
+      (arg) =>
+        arg === 'daemon-main.mjs' ||
+        arg.endsWith('/daemon-main.mjs') ||
+        arg.endsWith('\\daemon-main.mjs'),
+    );
+    if (!matchesDaemon) {
+      return { ok: false, alive: true, reason: 'cmdline-mismatch' };
+    }
+    if (expectedStartTime) {
+      const actualStartTime = readLinuxProcStartTime(pid);
+      if (actualStartTime !== null && actualStartTime !== String(expectedStartTime)) {
+        return { ok: false, alive: true, reason: 'start-time-mismatch' };
+      }
+    }
+    return { ok: true, alive: true, reason: 'verified' };
+  }
+
+  const probe = spawnSync('ps', ['-p', String(pid), '-o', 'command='], {
+    encoding: 'utf8',
+    timeout: 1000,
+    env: cleanChildEnv(),
+  });
+  if (probe.status === 0 && !String(probe.stdout || '').includes('daemon-main.mjs')) {
+    return { ok: false, alive: true, reason: 'cmdline-mismatch' };
+  }
+  return { ok: true, alive: true, reason: 'verified' };
 }
 
 async function stopCommand() {
   const info = await readDiscovery();
+  const lock = await readLockFile();
   const healthy = Boolean(info) && (await isHealthy(info));
   if (healthy) {
     // Lock first so the key is wiped even if the process is wedged.
     await daemonRequest('/mcp-api/lock', { method: 'POST', body: {} }).catch(() => {});
   }
 
-  const pid = await readDaemonPid(info?.pid);
-  let alive = Boolean(pid) && pid !== process.pid && pidAlive(pid);
+  const infoPid = Number(info?.pid);
+  const lockPid = Number(lock?.pid);
+  let targetPid = null;
+  let expectedStartTime = null;
 
+  // Prefer a verified healthy discovery PID over a mismatched lock PID.
+  if (healthy && Number.isInteger(infoPid) && infoPid > 0) {
+    targetPid = infoPid;
+    expectedStartTime = info?.procStartTime ?? (lockPid === infoPid ? lock?.procStartTime : null);
+  } else if (Number.isInteger(lockPid) && lockPid > 0) {
+    targetPid = lockPid;
+    expectedStartTime = lock?.procStartTime ?? (infoPid === lockPid ? info?.procStartTime : null);
+  } else if (Number.isInteger(infoPid) && infoPid > 0) {
+    targetPid = infoPid;
+    expectedStartTime = info?.procStartTime ?? null;
+  }
+
+  if (!targetPid || targetPid === process.pid) {
+    if (!info && !lock) {
+      console.log('Secrets daemon is not running.');
+      return;
+    }
+    await fsp.rm(lockPath(DATA_DIR), { force: true }).catch(() => {});
+    await fsp.rm(DISCOVERY, { force: true }).catch(() => {});
+    console.log(
+      healthy ? 'Secrets daemon stopped. The vault is locked.' : 'Secrets daemon is not running.',
+    );
+    return;
+  }
+
+  const check = await verifyDaemonProcess(targetPid, expectedStartTime);
+  if (check.alive && !check.ok) {
+    console.error(
+      `Cannot stop the daemon: PID ${targetPid} does not belong to a Secrets daemon (${check.reason}); refusing to signal or remove runtime files.`,
+    );
+    process.exitCode = 1;
+    return;
+  }
+
+  let alive = check.alive;
   if (alive) {
     try {
-      process.kill(pid, 'SIGTERM');
+      process.kill(targetPid, 'SIGTERM');
     } catch (error) {
       if (error.code !== 'ESRCH') {
-        console.error(`Cannot stop the daemon (pid ${pid}): ${error.code || error.message}.`);
+        console.error(`Cannot stop the daemon (pid ${targetPid}): ${error.code || error.message}.`);
         process.exitCode = 1;
         return;
       }
@@ -492,7 +644,7 @@ async function stopCommand() {
 
   const deadline = Date.now() + 3000;
   while (alive && Date.now() < deadline) {
-    if (!pidAlive(pid)) {
+    if (!pidAlive(targetPid)) {
       alive = false;
       break;
     }
@@ -500,16 +652,23 @@ async function stopCommand() {
   }
 
   if (alive) {
-    console.error(`The daemon (pid ${pid}) did not exit within 3 seconds.`);
+    console.error(`The daemon (pid ${targetPid}) did not exit within 3 seconds.`);
     process.exitCode = 1;
     return;
   }
 
-  // No daemon owns these files now, so remove them even when it already exited.
-  await fsp.rm(lockPath(DATA_DIR), { force: true }).catch(() => {});
+  // Confirmed dead: clean up discovery and owned/stale lock files.
   await fsp.rm(DISCOVERY, { force: true }).catch(() => {});
+  if (
+    !Number.isInteger(lockPid) ||
+    lockPid <= 0 ||
+    lockPid === targetPid ||
+    !isProcessLikelyAlive(lockPid, lock?.procStartTime)
+  ) {
+    await fsp.rm(lockPath(DATA_DIR), { force: true }).catch(() => {});
+  }
 
-  if (healthy || pid) console.log('Secrets daemon stopped. The vault is locked.');
+  if (healthy || check.ok) console.log('Secrets daemon stopped. The vault is locked.');
   else console.log('Secrets daemon is not running.');
 }
 
@@ -627,6 +786,61 @@ async function backupCommand(options) {
   console.log(`Backup written to ${path.join(targetDirPath, 'vault.json')}`);
 }
 
+async function acquireRestoreLock(lockFile) {
+  await ensureDataDir(DATA_DIR);
+  const procStartTime = readLinuxProcStartTime(process.pid);
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      const handle = await fsp.open(lockFile, 'wx', 0o600);
+      try {
+        await handle.writeFile(
+          JSON.stringify({
+            pid: process.pid,
+            startedAt: new Date().toISOString(),
+            kind: 'restore',
+            ...(procStartTime ? { procStartTime } : {}),
+          }),
+          'utf8',
+        );
+      } finally {
+        await handle.close();
+      }
+      return true;
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+      let existing = null;
+      try {
+        existing = JSON.parse(await fsp.readFile(lockFile, 'utf8'));
+      } catch {
+        // A malformed lock is treated as stale.
+      }
+      const existingPid = Number(existing?.pid);
+      if (
+        existing &&
+        Number.isInteger(existingPid) &&
+        existingPid > 0 &&
+        existingPid !== process.pid &&
+        isProcessLikelyAlive(existingPid, existing?.procStartTime)
+      ) {
+        return false;
+      }
+      await fsp.unlink(lockFile).catch(() => {});
+    }
+  }
+  return false;
+}
+
+async function releaseRestoreLock(lockFile) {
+  try {
+    const existing = JSON.parse(await fsp.readFile(lockFile, 'utf8'));
+    if (Number(existing?.pid) === process.pid) {
+      await fsp.unlink(lockFile).catch(() => {});
+    }
+  } catch {
+    // Missing or unreadable lock; nothing owned to release.
+  }
+}
+
 async function restoreCommand(args) {
   let file = null;
   let force = false;
@@ -650,70 +864,65 @@ async function restoreCommand(args) {
     return;
   }
 
-  // Discovery can be missing while a daemon still owns the vault, so also
-  // check the PID in daemon.lock.
+  const lockFile = lockPath(DATA_DIR);
+  const acquired = await acquireRestoreLock(lockFile);
+  if (!acquired) {
+    console.error('The daemon is running. Stop it before restoring.');
+    process.exitCode = 3;
+    return;
+  }
+
   try {
-    const lock = JSON.parse(await fsp.readFile(lockPath(DATA_DIR), 'utf8'));
-    const pid = Number(lock?.pid);
-    if (Number.isInteger(pid) && pid > 0 && pid !== process.pid) {
-      try {
-        process.kill(pid, 0);
-        console.error('The daemon is running. Stop it before restoring.');
-        process.exitCode = 3;
-        return;
-      } catch (error) {
-        if (error.code === 'EPERM') {
-          console.error('The daemon is running. Stop it before restoring.');
-          process.exitCode = 3;
-          return;
-        }
-        // ESRCH: stale lock, safe to continue.
-      }
+    // Re-check discovery after acquiring daemon.lock to close any TOCTOU window.
+    const postLockInfo = await readDiscovery();
+    if (postLockInfo && (await isHealthy(postLockInfo))) {
+      console.error('The daemon is running. Stop it before restoring.');
+      process.exitCode = 3;
+      return;
     }
-  } catch {
-    // Missing or malformed lock: no live daemon to protect against.
-  }
 
-  let sourceBytes;
-  try {
-    sourceBytes = await fsp.readFile(file);
-  } catch {
-    console.error(`Cannot read vault file ${file}.`);
-    process.exitCode = 1;
-    return;
-  }
-
-  try {
-    // Validation happens before the live vault is touched.
-    await Vault.load(file);
-  } catch (error) {
-    console.error(`Invalid vault file: ${error?.message || error}`);
-    process.exitCode = 1;
-    return;
-  }
-
-  await ensureDataDir(DATA_DIR);
-  const current = vaultPath(DATA_DIR);
-  // Safety backup of the current vault.json before the swap. A failure to
-  // write it aborts the restore instead of replacing the live vault without
-  // a recovery copy.
-  let currentContent = null;
-  try {
-    currentContent = await fsp.readFile(current);
-  } catch {
-    // No live vault yet; nothing to back up.
-  }
-  if (currentContent !== null) {
+    let sourceBytes;
     try {
-      await atomicWrite(`${current}.pre-restore`, currentContent, { mode: 0o600 });
-    } catch (error) {
-      console.error(`Cannot write the safety backup: ${error.message}`);
+      sourceBytes = await fsp.readFile(file);
+    } catch {
+      console.error(`Cannot read vault file ${file}.`);
       process.exitCode = 1;
       return;
     }
+
+    try {
+      // Validation happens before the live vault is touched.
+      await Vault.load(file);
+    } catch (error) {
+      console.error(`Invalid vault file: ${error?.message || error}`);
+      process.exitCode = 1;
+      return;
+    }
+
+    const current = vaultPath(DATA_DIR);
+    // Safety backup of the current vault.json before the swap. A failure to
+    // write it aborts the restore instead of replacing the live vault without
+    // a recovery copy.
+    let currentContent = null;
+    try {
+      currentContent = await fsp.readFile(current);
+    } catch {
+      // No live vault yet; nothing to back up.
+    }
+    if (currentContent !== null) {
+      try {
+        await atomicWrite(`${current}.pre-restore`, currentContent, { mode: 0o600 });
+      } catch (error) {
+        console.error(`Cannot write the safety backup: ${error.message}`);
+        process.exitCode = 1;
+        return;
+      }
+    }
+    await atomicWrite(current, sourceBytes, { mode: 0o600 });
+    console.log(`Restored ${file} to ${current}`);
+  } finally {
+    await releaseRestoreLock(lockFile);
   }
-  await atomicWrite(current, sourceBytes, { mode: 0o600 });
-  console.log(`Restored ${file} to ${current}`);
 }
 
 async function uiCommand() {
@@ -730,15 +939,45 @@ async function defaultCommand(options = {}) {
   await ensureDataDir(DATA_DIR);
 
   let info = await readDiscovery();
-  if (await isHealthy(info)) {
-    const url = `http://127.0.0.1:${info.port}/`;
-    if (options.noBrowser) console.log(`Secrets UI: ${url}`);
-    else await openBrowserOrUrl(url);
-    return;
-  }
+  if (info && Number.isInteger(info.port)) {
+    const backoffs = [0, 250, 500];
+    for (const delay of backoffs) {
+      if (delay > 0) {
+        await sleep(delay);
+        info = (await readDiscovery()) ?? info;
+      }
+      if (await isHealthy(info)) {
+        const url = `http://127.0.0.1:${info.port}/`;
+        if (options.noBrowser) console.log(`Secrets UI: ${url}`);
+        else await openBrowserOrUrl(url);
+        return;
+      }
+    }
 
-  // Remove a stale discovery file so readiness checks cannot read old data.
-  await fsp.unlink(DISCOVERY).catch(() => {});
+    const lock = await readLockFile();
+    const discoveryPid = Number(info?.pid);
+    const lockPid = Number(lock?.pid);
+    const discoveryAlive = isProcessLikelyAlive(discoveryPid, info?.procStartTime);
+    const lockAlive = isProcessLikelyAlive(lockPid, lock?.procStartTime);
+    if (discoveryAlive || lockAlive) {
+      const livePid = discoveryAlive ? discoveryPid : lockPid;
+      throw new Error(
+        `The running Secrets daemon (pid ${livePid}) did not respond to health checks in time. Its discovery file was kept intact; retry in a moment or run "Secrets stop" to restart it.`,
+      );
+    }
+
+    // Confirmed dead: remove stale discovery so readiness checks cannot read old data.
+    await fsp.unlink(DISCOVERY).catch(() => {});
+  } else if (info !== null) {
+    const lock = await readLockFile();
+    const lockPid = Number(lock?.pid);
+    if (isProcessLikelyAlive(lockPid, lock?.procStartTime)) {
+      throw new Error(
+        `The running Secrets daemon (pid ${lockPid}) did not respond to health checks in time. Its discovery file was kept intact; retry in a moment or run "Secrets stop" to restart it.`,
+      );
+    }
+    await fsp.unlink(DISCOVERY).catch(() => {});
+  }
 
   rotateDaemonLog();
   const logHandle = fs.openSync(LOG_FILE, 'a', 0o600);
@@ -753,7 +992,7 @@ async function defaultCommand(options = {}) {
       cwd: APP_ROOT,
       detached: true,
       stdio: ['ignore', logHandle, logHandle],
-      env: process.env,
+      env: cleanChildEnv(),
     });
   } finally {
     fs.closeSync(logHandle);

@@ -20,9 +20,13 @@ Secrets connect cursor --token-file ~/.config/secrets/token
 SECRETS_AGENT_TOKEN=sva_... Secrets connect cursor
 ```
 
-Use `--scope project` for repositories that should carry their own config, and
-`--print` to emit a snippet instead of writing a file. `--no-verify` skips the
-post-write MCP handshake; verification is on by default.
+Use `--scope project` for repositories that should carry their own config
+(when run inside a Git repository, BaseVault automatically adds the target file
+to `.git/info/exclude` if not already ignored), and `--print` to emit a
+redacted snippet instead of writing a file (add `--with-token` to `--print`
+only if you explicitly want the real token printed). `--token-file` requires
+strict `0600` permissions. `--no-verify` skips the post-write MCP handshake;
+verification is on by default.
 
 ## OpenCode
 
@@ -275,10 +279,11 @@ Secrets connect generic --path /path/to/mcp_config.json
 Secrets connect generic --path /path/to/config.toml
 ```
 
-Without a token, `--print` emits `<PASTE_YOUR_SVA_TOKEN_HERE>`; pass `--token`
-or set `SECRETS_AGENT_TOKEN` for a complete snippet. Print mode never creates
-files. Passing `--path <file>` merges JSON or TOML files with mode `0600` and
-backup (YAML stays print-only).
+`--print` always emits `<PASTE_YOUR_SVA_TOKEN_HERE>` by default (even when
+`SECRETS_AGENT_TOKEN` is set); pass `--with-token` alongside a token source
+only when you explicitly want the live token in the printed snippet. Print mode
+never creates files. Passing `--path <file>` merges JSON or TOML files with
+mode `0600` and backup (YAML stays print-only).
 
 Goose and other clients that read YAML use the print-only path:
 

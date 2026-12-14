@@ -38,6 +38,27 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+async function isPidAliveForTest(pid) {
+  try {
+    process.kill(pid, 0);
+  } catch (error) {
+    return error?.code === 'EPERM';
+  }
+  if (process.platform === 'linux') {
+    try {
+      const stat = await fs.readFile(`/proc/${pid}/stat`, 'utf8');
+      const closeParen = stat.lastIndexOf(')');
+      if (closeParen !== -1) {
+        const state = stat.slice(closeParen + 2).trim().split(/\s+/)[0];
+        if (state === 'Z' || state === 'X' || state === 'x') return false;
+      }
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
 async function waitForDaemonFile(dataDir, timeoutMs = 5000) {
   const discoveryFile = path.join(dataDir, 'daemon.json');
   const deadline = Date.now() + timeoutMs;
@@ -417,9 +438,7 @@ test('stop locks and terminates a running daemon', async (t) => {
 
   let alive = true;
   for (let attempt = 0; attempt < 60; attempt += 1) {
-    try {
-      process.kill(pid, 0);
-    } catch {
+    if (!(await isPidAliveForTest(pid))) {
       alive = false;
       break;
     }
@@ -748,11 +767,11 @@ test('connect zed writes context_servers and refuses JSONC settings', async (t) 
   assert.equal(await fs.readFile(file, 'utf8'), jsonc);
 });
 
-test('connect zed --print emits a context_servers snippet', async (t) => {
+test('connect zed --print --with-token emits a context_servers snippet', async (t) => {
   const ctx = await makeHarnessEnv();
   t.after(async () => fs.rm(ctx.root, { recursive: true, force: true }));
   const printed = await runCli(
-    ['connect', 'zed', '--print', '--token', 'sva_zed_print'],
+    ['connect', 'zed', '--print', '--with-token', '--token', 'sva_zed_print'],
     ctx.env,
   );
   assert.equal(printed.status, 0, printed.stderr);
@@ -912,25 +931,28 @@ model = "fast"
   assert.equal(await fs.readFile(file, 'utf8'), once);
 });
 
-test('connect --print emits JSON, TOML, and YAML without touching files', async (t) => {
+test('connect --print --with-token emits JSON, TOML, and YAML without touching files', async (t) => {
   const ctx = await makeHarnessEnv();
   t.after(async () => fs.rm(ctx.root, { recursive: true, force: true }));
   const before = await fs.readdir(ctx.home);
 
-  const json = await runCli(['connect', 'generic', '--print', '--token', 'sva_print'], ctx.env);
+  const json = await runCli(
+    ['connect', 'generic', '--print', '--with-token', '--token', 'sva_print'],
+    ctx.env,
+  );
   assert.equal(json.status, 0, json.stderr);
   const parsed = JSON.parse(json.stdout);
   assert.equal(parsed.mcpServers.secrets.env.SECRETS_AGENT_TOKEN, 'sva_print');
 
   const toml = await runCli(
-    ['connect', 'generic', '--print', '--format', 'toml', '--token', 'sva_print'],
+    ['connect', 'generic', '--print', '--with-token', '--format', 'toml', '--token', 'sva_print'],
     ctx.env,
   );
   assert.equal(toml.status, 0, toml.stderr);
   assert.match(toml.stdout, /\[mcp_servers\.secrets\]/);
 
   const yaml = await runCli(
-    ['connect', 'generic', '--print', '--format', 'yaml', '--token', 'sva_print'],
+    ['connect', 'generic', '--print', '--with-token', '--format', 'yaml', '--token', 'sva_print'],
     ctx.env,
   );
   assert.equal(yaml.status, 0, yaml.stderr);
@@ -1016,12 +1038,12 @@ test('connect --list and --help describe the supported harnesses', async (t) => 
   assert.match(help.stdout, /agy -> antigravity/);
 });
 
-test('connect --print works without an installed extension and never writes JSONC', async (t) => {
+test('connect --print --with-token works without an installed extension and never writes JSONC', async (t) => {
   const ctx = await makeHarnessEnv();
   t.after(async () => fs.rm(ctx.root, { recursive: true, force: true }));
 
   const cline = await runCli(
-    ['connect', 'cline', '--print', '--token', 'sva_print_cline'],
+    ['connect', 'cline', '--print', '--with-token', '--token', 'sva_print_cline'],
     ctx.env,
   );
   assert.equal(cline.status, 0, cline.stderr);
@@ -1031,7 +1053,7 @@ test('connect --print works without an installed extension and never writes JSON
   await fs.mkdir(path.dirname(jsonc), { recursive: true });
   await fs.writeFile(jsonc, '{\n  // keep this comment\n  "mcp": {}\n}\n');
   const opencode = await runCli(
-    ['connect', 'opencode', '--print', '--token', 'sva_print_opencode'],
+    ['connect', 'opencode', '--print', '--with-token', '--token', 'sva_print_opencode'],
     ctx.env,
   );
   assert.equal(opencode.status, 0, opencode.stderr);
@@ -1185,4 +1207,270 @@ test('connect generic supports --path for JSON and TOML and rejects bare invocat
   assert.match(tomlDoc, /\[mcp_servers\.other\]/);
   assert.match(tomlDoc, /SECRETS_AGENT_TOKEN = "sva_gen_toml"/);
   assert.equal((await fs.stat(tomlFile)).mode & 0o777, 0o600);
+});
+
+test('R1: stop verifies daemon identity, refuses unrelated PIDs, and prefers healthy discovery PID', async (t) => {
+  const dataDir = await makeTempDir('secrets-cli-r1-');
+  const sleeper = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], {
+    stdio: 'ignore',
+  });
+  let daemon = null;
+  t.after(async () => {
+    try {
+      sleeper.kill('SIGKILL');
+    } catch {
+      // Already exited.
+    }
+    if (daemon) await daemon.close().catch(() => {});
+    await fs.rm(dataDir, { recursive: true, force: true });
+  });
+
+  // Case 1: unrelated live PID in daemon.lock with no healthy daemon must NOT be killed or unlinked.
+  const lockFile = path.join(dataDir, 'daemon.lock');
+  await fs.writeFile(
+    lockFile,
+    JSON.stringify({ pid: sleeper.pid, startedAt: new Date().toISOString() }),
+    { mode: 0o600 },
+  );
+
+  const refused = await runCli(['stop'], cliEnv(dataDir));
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /does not belong to a Secrets daemon/i);
+  assert.doesNotThrow(() => process.kill(sleeper.pid, 0));
+  await fs.access(lockFile);
+
+  // Case 2: healthy daemon discovery PID is preferred over a mismatched daemon.lock PID.
+  await fs.rm(lockFile, { force: true });
+  daemon = await startDaemon({ dataDir });
+  // Overwrite daemon.lock with the unrelated sleeper PID while daemon.json stays healthy?
+  // Note: startDaemon runs inside this test process so its cmdline is node --test, not daemon-main.mjs.
+  // Spawn a real daemon-main.mjs child via the CLI instead!
+  await daemon.close();
+  daemon = null;
+
+  const started = await runCli(['--no-browser'], cliEnv(dataDir));
+  assert.equal(started.status, 0, started.stderr);
+  await waitForDaemonFile(dataDir);
+  const discovery = JSON.parse(await fs.readFile(path.join(dataDir, 'daemon.json'), 'utf8'));
+  const realDaemonPid = discovery.pid;
+  t.after(() => {
+    try {
+      process.kill(realDaemonPid, 'SIGKILL');
+    } catch {
+      // Already stopped.
+    }
+  });
+
+  // Corrupt daemon.lock to point at sleeper.pid while daemon.json has realDaemonPid.
+  await fs.writeFile(
+    lockFile,
+    JSON.stringify({ pid: sleeper.pid, startedAt: new Date().toISOString() }),
+    { mode: 0o600 },
+  );
+  const stopped = await runCli(['stop'], cliEnv(dataDir));
+  assert.equal(stopped.status, 0, stopped.stderr);
+  assert.match(stopped.stdout, /stopped/i);
+  assert.doesNotThrow(() => process.kill(sleeper.pid, 0));
+  await assert.rejects(fs.access(path.join(dataDir, 'daemon.json')));
+  await fs.access(lockFile);
+
+  // Confirm realDaemonPid actually exited.
+  let dead = false;
+  for (let i = 0; i < 40; i += 1) {
+    if (!(await isPidAliveForTest(realDaemonPid))) {
+      dead = true;
+      break;
+    }
+    await sleep(50);
+  }
+  assert.equal(dead, true);
+});
+
+test('R4: defaultCommand preserves daemon.json on slow/stalled health probe when PID is alive', async (t) => {
+  const dataDir = await makeTempDir('secrets-cli-r4-');
+  const http = await import('node:http');
+  const server = http.createServer((_req, _res) => {
+    // Deliberately stall longer than isHealthy's 800ms timeout.
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    server.closeAllConnections?.();
+    await new Promise((resolve) => server.close(resolve));
+    await fs.rm(dataDir, { recursive: true, force: true });
+  });
+
+  const discoveryFile = path.join(dataDir, 'daemon.json');
+  const discoveryPayload = {
+    service: 'secrets-vault',
+    pid: process.pid,
+    port: server.address().port,
+    token: 'stall-test-token',
+    startedAt: new Date().toISOString(),
+  };
+  await fs.writeFile(discoveryFile, JSON.stringify(discoveryPayload), { mode: 0o600 });
+
+  const result = await runCli(['--no-browser'], cliEnv(dataDir));
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /did not respond to health checks in time/i);
+  assert.match(result.stderr, /discovery file was kept intact/i);
+
+  const preserved = JSON.parse(await fs.readFile(discoveryFile, 'utf8'));
+  assert.deepEqual(preserved, discoveryPayload);
+});
+
+test('R6: restore holds exclusive daemon.lock, blocks startDaemon, and releases cleanly on error or success', async (t) => {
+  const dataDir = await makeTempDir('secrets-cli-r6-');
+  const sourceDir = await makeTempDir('secrets-cli-r6-src-');
+  t.after(async () => {
+    await fs.rm(dataDir, { recursive: true, force: true });
+    await fs.rm(sourceDir, { recursive: true, force: true });
+  });
+
+  const lockFile = path.join(dataDir, 'daemon.lock');
+  await fs.writeFile(
+    lockFile,
+    JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString(), kind: 'restore' }),
+    { mode: 0o600 },
+  );
+
+  // startDaemon must refuse with RESTORE_IN_PROGRESS while restore holds the lock.
+  await assert.rejects(
+    startDaemon({ dataDir }),
+    (error) => error.code === 'RESTORE_IN_PROGRESS',
+  );
+
+  // Another restore must also refuse and must NOT delete the active restore lock.
+  const source = await createVaultFileAt(path.join(sourceDir, 'vault.json'), {
+    passphrase: 'r6 restore test passphrase',
+  });
+  const blocked = await runCli(['restore', source], cliEnv(dataDir));
+  assert.equal(blocked.status, 3);
+  await fs.access(lockFile);
+
+  await fs.unlink(lockFile);
+
+  // Failed restore (invalid vault) releases daemon.lock cleanly.
+  const invalid = path.join(sourceDir, 'bad.json');
+  await fs.writeFile(invalid, '{broken');
+  const bad = await runCli(['restore', invalid], cliEnv(dataDir));
+  assert.equal(bad.status, 1);
+  await assert.rejects(fs.access(lockFile), /ENOENT/);
+
+  // Successful restore releases daemon.lock cleanly.
+  const ok = await runCli(['restore', source], cliEnv(dataDir));
+  assert.equal(ok.status, 0, ok.stderr);
+  await assert.rejects(fs.access(lockFile), /ENOENT/);
+});
+
+test('S2: connect --scope project auto-appends to .git/info/exclude inside a git repo', async (t) => {
+  const ctx = await makeHarnessEnv();
+  const repoDir = path.join(ctx.root, 'repo');
+  await fs.mkdir(repoDir, { recursive: true });
+  t.after(async () => fs.rm(ctx.root, { recursive: true, force: true }));
+
+  const init = await new Promise((resolve) => {
+    const child = spawn('git', ['init'], { cwd: repoDir, stdio: 'ignore' });
+    child.on('close', resolve);
+  });
+  assert.equal(init, 0);
+
+  const first = await runCli(
+    ['connect', 'claude', '--scope', 'project', '--token', 'sva_git_exclude', '--no-verify'],
+    ctx.env,
+    { cwd: repoDir },
+  );
+  assert.equal(first.status, 0, first.stderr);
+  assert.match(first.stdout, /Excluded \.mcp\.json from git via/);
+
+  const excludePath = path.join(repoDir, '.git', 'info', 'exclude');
+  const excludeText = await fs.readFile(excludePath, 'utf8');
+  assert.match(excludeText, /^\.mcp\.json$/m);
+
+  const ignored = await new Promise((resolve) => {
+    const child = spawn('git', ['check-ignore', '-q', '.mcp.json'], { cwd: repoDir });
+    child.on('close', resolve);
+  });
+  assert.equal(ignored, 0);
+
+  // Re-running is idempotent and does not duplicate the entry.
+  const second = await runCli(
+    ['connect', 'claude', '--scope', 'project', '--token', 'sva_git_exclude', '--no-verify'],
+    ctx.env,
+    { cwd: repoDir },
+  );
+  assert.equal(second.status, 0, second.stderr);
+  const excludeAgain = await fs.readFile(excludePath, 'utf8');
+  assert.equal(excludeAgain.split(/\r?\n/).filter((l) => l.trim() === '.mcp.json').length, 1);
+});
+
+test('S3: connect --print redacts real tokens unless --with-token is passed', async (t) => {
+  const ctx = await makeHarnessEnv();
+  t.after(async () => fs.rm(ctx.root, { recursive: true, force: true }));
+
+  const fromEnv = await runCli(['connect', 'claude', '--print'], {
+    ...ctx.env,
+    SECRETS_AGENT_TOKEN: 'sva_secret_env_token',
+  });
+  assert.equal(fromEnv.status, 0, fromEnv.stderr);
+  assert.equal(fromEnv.stdout.includes('sva_secret_env_token'), false);
+  assert.match(fromEnv.stdout, /<PASTE_YOUR_SVA_TOKEN_HERE>/);
+  assert.match(fromEnv.stderr, /--with-token/);
+
+  const fromFlag = await runCli(
+    ['connect', 'claude', '--print', '--token', 'sva_secret_flag_token'],
+    ctx.env,
+  );
+  assert.equal(fromFlag.status, 0, fromFlag.stderr);
+  assert.equal(fromFlag.stdout.includes('sva_secret_flag_token'), false);
+  assert.match(fromFlag.stdout, /<PASTE_YOUR_SVA_TOKEN_HERE>/);
+
+  const explicit = await runCli(
+    ['connect', 'claude', '--print', '--with-token'],
+    { ...ctx.env, SECRETS_AGENT_TOKEN: 'sva_secret_env_token' },
+  );
+  assert.equal(explicit.status, 0, explicit.stderr);
+  assert.equal(explicit.stdout.includes('sva_secret_env_token'), true);
+});
+
+test('S4: connect --token-file requires 0600 (zero group/other permission bits)', async (t) => {
+  const ctx = await makeHarnessEnv();
+  t.after(async () => fs.rm(ctx.root, { recursive: true, force: true }));
+
+  const looseFile = path.join(ctx.root, 'loose-token.txt');
+  await fs.writeFile(looseFile, 'sva_loose_file\n', { mode: 0o644 });
+  await fs.chmod(looseFile, 0o644);
+
+  const refused = await runCli(
+    ['connect', 'cursor', '--token-file', looseFile, '--no-verify'],
+    ctx.env,
+  );
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /0644/);
+  assert.match(refused.stderr, /chmod 600/);
+
+  await fs.chmod(looseFile, 0o600);
+  const ok = await runCli(
+    ['connect', 'cursor', '--token-file', looseFile, '--no-verify'],
+    ctx.env,
+  );
+  assert.equal(ok.status, 0, ok.stderr);
+});
+
+test('S5: opencode --version probe does not inherit SECRETS_AGENT_TOKEN', async (t) => {
+  const ctx = await makeHarnessEnv('2.5.1');
+  t.after(async () => fs.rm(ctx.root, { recursive: true, force: true }));
+  const leakLog = path.join(ctx.root, 'opencode-env.log');
+  const fakeOpencode = path.join(ctx.root, 'bin', 'opencode');
+  await fs.writeFile(
+    fakeOpencode,
+    `#!/bin/sh\nprintf '%s' "\${SECRETS_AGENT_TOKEN:-NONE}" > "${leakLog}"\necho 2.5.1\n`,
+    { mode: 0o755 },
+  );
+
+  const result = await runCli(['connect', 'opencode', '--no-verify'], {
+    ...ctx.env,
+    SECRETS_AGENT_TOKEN: 'sva_must_not_reach_opencode',
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(await fs.readFile(leakLog, 'utf8'), 'NONE');
 });

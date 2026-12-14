@@ -49,6 +49,7 @@ test('buildGitEnv overrides inherited git config and isolates HOME/XDG', async (
     GIT_CONFIG_COUNT: '1',
     GIT_CONFIG_KEY_0: 'url.file:///evil/.insteadOf',
     GIT_CONFIG_VALUE_0: 'https://github.com/',
+    SECRETS_AGENT_TOKEN: 'sva_0000000000000000_should_not_leak',
   };
 
   const env = buildGitEnv(workspace, baseEnv);
@@ -61,6 +62,7 @@ test('buildGitEnv overrides inherited git config and isolates HOME/XDG', async (
   assert.equal(env.GIT_TERMINAL_PROMPT, '0');
   assert.equal(env.GIT_ALLOW_PROTOCOL, 'https');
   assert.equal(env.GIT_CONFIG_COUNT, undefined);
+  assert.equal(env.SECRETS_AGENT_TOKEN, undefined);
 
   const loopbackEnv = buildGitEnv(workspace, baseEnv, { allowHttp: true });
   assert.equal(loopbackEnv.GIT_ALLOW_PROTOCOL, 'https:http');

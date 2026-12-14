@@ -12,6 +12,7 @@ import {
   formatLastUsed,
   formatUsedLabel,
   isSessionLoss,
+  maskSecretPreview,
   parsePaneState,
   selfSetupPrompt,
   serializePaneState,
@@ -320,8 +321,9 @@ async function copyText(text) {
   }
 }
 
-function clearSensitiveState() {
-  clearRevealState({ clearClipboard: false });
+function clearSensitiveState({ clearClipboard = false } = {}) {
+  clearRevealState({ clearClipboard });
+  if (clearClipboard) void clearClipboardOnLockBestEffort();
   state.secrets = [];
   state.projects = [];
   state.agents = [];
@@ -350,15 +352,24 @@ function clearSensitiveState() {
     if (dialog?.open) dialog.close();
   }
   $('secret-value').value = '';
+  if ($('secret-value-mirror')) $('secret-value-mirror').textContent = '';
   $('secret-allowed-origins').value = '';
   $('reveal-value').value = '';
   $('agent-token-value').textContent = '';
+  if ($('agent-token-include-flag')) $('agent-token-include-flag').checked = false;
+  $('unlock-passphrase').value = '';
+  $('unlock-keycode').value = '';
+  $('step-up-passphrase').value = '';
+  $('step-up-keycode').value = '';
   $('rotate-current-passphrase').value = '';
   $('rotate-current-keycode').value = '';
   $('rotate-new-passphrase').value = '';
   $('rotate-confirm-passphrase').value = '';
   $('rotate-secondary-passphrase').value = '';
   $('rotate-keycode-value').textContent = '';
+  resetPasswordToggle('unlock-keycode');
+  resetPasswordToggle('step-up-keycode');
+  resetPasswordToggle('rotate-current-keycode');
   $('secret-list').replaceChildren();
   $('project-list').replaceChildren();
   $('agents-list').replaceChildren();
@@ -546,6 +557,7 @@ function showUnlock(session) {
   selectUnlockMethod(preferred);
   $('unlock-passphrase').value = '';
   $('unlock-keycode').value = '';
+  resetPasswordToggle('unlock-keycode');
   $('unlock-submit').disabled = false;
   $('unlock-submit').textContent = 'Unlock';
   showScreen('unlock-screen');
@@ -1087,9 +1099,33 @@ function addPresetOrigin() {
   field.scrollTop = field.scrollHeight;
 }
 
+function syncSecretValueMirror() {
+  const field = $('secret-value');
+  const mirror = $('secret-value-mirror');
+  if (!field || !mirror) return;
+  mirror.textContent = maskSecretPreview(field.value);
+  mirror.scrollTop = field.scrollTop;
+  mirror.scrollLeft = field.scrollLeft;
+}
+
 function resetValueMask() {
-  $('secret-value').classList.add('masked');
+  const field = $('secret-value');
+  const mirror = $('secret-value-mirror');
+  field.classList.add('masked');
+  if (mirror) mirror.classList.remove('hidden');
+  syncSecretValueMirror();
   $('secret-value-toggle').textContent = 'Show value';
+}
+
+function resetPasswordToggle(inputId) {
+  const input = $(inputId);
+  if (input) input.type = 'password';
+  const btn = document.querySelector(`[data-toggle-password="${inputId}"]`);
+  if (btn) {
+    btn.textContent = 'Show';
+    btn.setAttribute('aria-pressed', 'false');
+    btn.setAttribute('aria-label', 'Show key code');
+  }
 }
 
 function openSecretDialog(mode, secret = null) {
@@ -1221,6 +1257,7 @@ function openStepUpDialog(secret) {
   const preferred = methods.includes('passphrase') ? 'passphrase' : methods[0];
   $('step-up-passphrase').value = '';
   $('step-up-keycode').value = '';
+  resetPasswordToggle('step-up-keycode');
   $('step-up-submit').disabled = false;
   $('step-up-submit').textContent = 'Reveal';
   clearError($('step-up-error'));
@@ -1338,6 +1375,16 @@ function clearRevealState({ clearClipboard = true } = {}) {
   field.defaultValue = '';
   $('reveal-countdown').textContent = '0:00';
   if (hadValue && clearClipboard) clearClipboardBestEffort();
+}
+
+async function clearClipboardOnLockBestEffort() {
+  if (!document.hasFocus()) return;
+  if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') return;
+  try {
+    await navigator.clipboard.writeText('');
+  } catch {
+    // Best effort only during explicit lock.
+  }
 }
 
 async function clearClipboardBestEffort() {
@@ -1569,13 +1616,16 @@ function renderAgentConnect() {
   const formatField = $('agent-token-format-field');
   if (formatField) formatField.classList.toggle('hidden', harness !== 'generic');
   const format = $('agent-token-format')?.value || 'json';
+  const includeToken = Boolean($('agent-token-include-flag')?.checked);
   $('agent-token-command').textContent = connectCommand(harness, state.pendingAgentToken ?? '', {
     format,
+    includeToken,
   });
   $('agent-token-prompt').textContent = selfSetupPrompt(harness, { format });
 }
 
 function clearAgentConnect() {
+  if ($('agent-token-include-flag')) $('agent-token-include-flag').checked = false;
   $('agent-token-command').textContent = '';
   $('agent-token-prompt').textContent = '';
 }
@@ -1586,6 +1636,7 @@ function showAgentToken(token) {
   populateHarnessSelect();
   $('agent-token-harness').value = CONNECT_HARNESSES[0].id;
   if ($('agent-token-format')) $('agent-token-format').value = 'json';
+  if ($('agent-token-include-flag')) $('agent-token-include-flag').checked = false;
   renderAgentConnect();
   $('agent-token-saved').checked = false;
   $('agent-token-continue').disabled = true;
@@ -1752,6 +1803,7 @@ function openRotateDialog() {
   $('rotate-master-key').checked = true;
   $('rotate-current-passphrase').value = '';
   $('rotate-current-keycode').value = '';
+  resetPasswordToggle('rotate-current-keycode');
   $('rotate-new-passphrase').value = '';
   $('rotate-confirm-passphrase').value = '';
   $('rotate-secondary-passphrase').value = '';
@@ -1940,7 +1992,31 @@ function notifyVaultChanged() {
   vaultChannel?.postMessage({ type: 'vault-changed', at: Date.now() });
 }
 
-function onVaultChanged() {
+function notifyVaultLocked(scope = 'vault') {
+  vaultChannel?.postMessage({ type: 'locked', scope, at: Date.now() });
+}
+
+async function onVaultMessage(event) {
+  const payload = event?.data;
+  if (payload?.type === 'locked') {
+    const scope = payload.scope === 'session' ? 'session' : 'vault';
+    clearSensitiveState({ clearClipboard: true });
+    showUnlock({
+      exists: state.exists,
+      locked: scope === 'vault',
+      stepUpRequired: true,
+      methods: state.methods,
+      uiIdleMs: state.lockTimeoutMs,
+      revealWindowMs: state.revealWindowMs,
+    });
+    toast(scope === 'session' ? 'UI locked in another tab.' : 'Vault locked in another tab.');
+    const session = await api('/api/session').catch(() => null);
+    if (session) {
+      applySession(session);
+      if (session.locked || session.stepUpRequired) showUnlock(session);
+    }
+    return;
+  }
   if (state.currentScreen === 'vault-screen' && !state.locked) refreshVault();
   if ($('agents-dialog').open) loadAgents();
 }
@@ -2091,7 +2167,8 @@ function wireEvents() {
     } catch {
       // Local state is dropped regardless of the request outcome.
     }
-    clearSensitiveState();
+    clearSensitiveState({ clearClipboard: true });
+    notifyVaultLocked('session');
     const session = await api('/api/session').catch(() => null);
     if (session) showUnlock(session);
     toast('UI locked. The vault stays unlocked for agents.');
@@ -2110,7 +2187,8 @@ function wireEvents() {
     } catch {
       // Even if the request fails, drop local plaintext.
     }
-    clearSensitiveState();
+    clearSensitiveState({ clearClipboard: true });
+    notifyVaultLocked('vault');
     const session = await api('/api/session').catch(() => null);
     if (session) showUnlock(session);
     toast('Vault locked');
@@ -2232,10 +2310,27 @@ function wireEvents() {
     $('origin-preset').value = '';
     resetValueMask();
   });
+  $('secret-value')?.addEventListener('input', syncSecretValueMirror);
+  $('secret-value')?.addEventListener('scroll', syncSecretValueMirror);
   $('secret-value-toggle').addEventListener('click', () => {
     const field = $('secret-value');
+    const mirror = $('secret-value-mirror');
     const masked = field.classList.toggle('masked');
+    if (mirror) mirror.classList.toggle('hidden', !masked);
+    syncSecretValueMirror();
     $('secret-value-toggle').textContent = masked ? 'Show value' : 'Hide value';
+  });
+
+  document.querySelectorAll('[data-toggle-password]').forEach((button) => {
+    button.addEventListener('click', () => {
+      const input = $(button.dataset.togglePassword);
+      if (!input) return;
+      const showing = input.type === 'text';
+      input.type = showing ? 'password' : 'text';
+      button.textContent = showing ? 'Show' : 'Hide';
+      button.setAttribute('aria-pressed', String(!showing));
+      button.setAttribute('aria-label', showing ? 'Show key code' : 'Hide key code');
+    });
   });
 
   $('project-form').addEventListener('submit', submitProject);
@@ -2281,6 +2376,7 @@ function wireEvents() {
   $('step-up-dialog').addEventListener('close', () => {
     $('step-up-passphrase').value = '';
     $('step-up-keycode').value = '';
+    resetPasswordToggle('step-up-keycode');
     state.pendingReveal = null;
   });
 
@@ -2309,6 +2405,7 @@ function wireEvents() {
   $('rotate-dialog').addEventListener('close', () => {
     $('rotate-current-passphrase').value = '';
     $('rotate-current-keycode').value = '';
+    resetPasswordToggle('rotate-current-keycode');
     $('rotate-new-passphrase').value = '';
     $('rotate-confirm-passphrase').value = '';
     $('rotate-secondary-passphrase').value = '';
@@ -2350,11 +2447,19 @@ function wireEvents() {
   });
   $('agent-token-harness').addEventListener('change', renderAgentConnect);
   $('agent-token-format')?.addEventListener('change', renderAgentConnect);
+  $('agent-token-include-flag')?.addEventListener('change', renderAgentConnect);
   $('agent-token-command-copy').addEventListener('click', async () => {
     const text = $('agent-token-command').textContent;
     if (!text) return;
     const ok = await copyText(text);
-    toast(ok ? 'Command copied. It contains the token, so clear your shell history afterwards.' : 'Could not access the clipboard.');
+    const includesToken = Boolean($('agent-token-include-flag')?.checked);
+    toast(
+      ok
+        ? includesToken
+          ? 'Command copied. It contains the token, so clear your shell history afterwards.'
+          : 'Command copied. It prompts with hidden input so no token is saved in shell history.'
+        : 'Could not access the clipboard.',
+    );
   });
   $('agent-token-prompt-copy').addEventListener('click', async () => {
     const text = $('agent-token-prompt').textContent;
@@ -2377,7 +2482,7 @@ function wireEvents() {
     clearAgentConnect();
   });
 
-  if (vaultChannel) vaultChannel.addEventListener('message', onVaultChanged);
+  if (vaultChannel) vaultChannel.addEventListener('message', onVaultMessage);
 
   window.addEventListener('beforeunload', (event) => {
     if (

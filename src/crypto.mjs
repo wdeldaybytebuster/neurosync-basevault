@@ -34,6 +34,12 @@ export function wipe(buffer) {
   if (Buffer.isBuffer(buffer)) buffer.fill(0);
 }
 
+export const MAX_SCRYPT_MAXMEM = 128 * 1024 * 1024;
+
+export function scryptRequiredMemory(N, r, p) {
+  return 128 * r * (N + p + 2);
+}
+
 /**
  * Reject unexpected or dangerously weak parameters from a vault file before
  * spending memory on them. Production vaults use N=65536.
@@ -43,18 +49,28 @@ export function assertSupportedKdf(config) {
     throw new Error('Unsupported KDF configuration');
   }
   const { N, r, p, keylen } = config;
-  if (!Number.isInteger(N) || N < 16384 || N > 262144 || (N & (N - 1)) !== 0) {
+  if (!Number.isInteger(N) || N < 16384 || N > 65536 || (N & (N - 1)) !== 0) {
     throw new Error('Unsupported scrypt cost');
   }
   if (!Number.isInteger(r) || r < 8 || r > 16) throw new Error('Unsupported scrypt block size');
   if (!Number.isInteger(p) || p < 1 || p > 4) throw new Error('Unsupported scrypt parallelism');
   if (keylen !== 32) throw new Error('Unsupported scrypt key length');
+
+  if (scryptRequiredMemory(N, r, p) > MAX_SCRYPT_MAXMEM) {
+    throw new Error('Unsupported scrypt memory requirement');
+  }
+
   return config;
 }
 
 export async function derivePassphraseKey(passphrase, salt, params = PASSPHRASE_KDF) {
   assertSupportedKdf(params);
   const password = Buffer.from(String(passphrase).normalize('NFKC'), 'utf8');
+  const requiredMem = scryptRequiredMemory(params.N, params.r, params.p);
+  const maxmem = Math.min(
+    MAX_SCRYPT_MAXMEM,
+    Math.max(requiredMem, Number.isInteger(params.maxmem) ? params.maxmem : MAX_SCRYPT_MAXMEM),
+  );
   try {
     return await new Promise((resolve, reject) => {
       crypto.scrypt(
@@ -65,7 +81,7 @@ export async function derivePassphraseKey(passphrase, salt, params = PASSPHRASE_
           N: params.N,
           r: params.r,
           p: params.p,
-          maxmem: params.maxmem || 128 * 1024 * 1024,
+          maxmem,
         },
         (err, derivedKey) => (err ? reject(err) : resolve(derivedKey)),
       );

@@ -47,6 +47,7 @@ const STRIPPED_GIT_ENV = [
   'GIT_ASKPASS_REQUIRE',
   'GIT_TERMINAL_PROMPT',
   'GIT_ALLOW_PROTOCOL',
+  'SECRETS_AGENT_TOKEN',
 ];
 
 export class GitError extends Error {

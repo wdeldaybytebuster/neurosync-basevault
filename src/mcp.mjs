@@ -51,7 +51,7 @@ const TOOLS = [
   {
     name: 'use_secret_http',
     description:
-      'STEP 3 - call an HTTP API with a stored secret. The vault decrypts the secret, injects it into ONE request header, performs the request itself, and returns only { status, statusText, contentType, body, truncated }. The value never reaches you. The destination origin (exact scheme+host+port, e.g. https://api.github.com) must already be allowlisted for that secret, otherwise it is refused. Defaults: Authorization + "Bearer ". For X-API-Key style auth set header_name "X-API-Key" and value_prefix "". Cannot do Basic auth, query-string keys, or signing. Example: { "project": "acme-api", "secret_name": "acme_cloudflare_token", "url": "https://api.cloudflare.com/client/v4/user/tokens/verify" }.',
+      'STEP 3 - call an HTTP API with one or more stored secrets. Supports header injection (secret_name + header_name/value_prefix), multi-secret form/JSON body template injection (body_template + secrets), or both combined. Every referenced secret must allow the target destination origin (exact scheme+host+port). Returns only { status, statusText, contentType, body, truncated } with all raw and encoded secret variants redacted. Header example: { "project": "acme-api", "secret_name": "acme_cloudflare_token", "url": "https://api.cloudflare.com/client/v4/user/tokens/verify" }. Form body example: { "project": "acme-api", "url": "https://oauth2.example.com/token", "method": "POST", "headers": { "Content-Type": "application/x-www-form-urlencoded" }, "secrets": [{ "name": "OAUTH_CLIENT_ID", "placeholder": "{{client_id}}" }, { "name": "OAUTH_CLIENT_SECRET", "placeholder": "{{client_secret}}" }, { "name": "OAUTH_REFRESH_TOKEN", "placeholder": "{{refresh_token}}" }], "body_template": "grant_type=refresh_token&client_id={{client_id}}&client_secret={{client_secret}}&refresh_token={{refresh_token}}" }.',
     annotations: {
       title: 'Authenticated HTTP Request',
       readOnlyHint: false,
@@ -65,9 +65,13 @@ const TOOLS = [
         project: {
           type: ['string', 'null'],
           description:
-            'Project name used to resolve the secret. Omit, pass null, or use "global" for Global-only access.',
+            'Project name used to resolve the secret(s). Omit, pass null, or use "global" for Global-only access.',
         },
-        secret_name: { type: 'string', description: 'Secret name (case-sensitive).' },
+        secret_name: {
+          type: 'string',
+          description:
+            'Header secret name (case-sensitive). Optional when using body_template + secrets.',
+        },
         url: {
           type: 'string',
           description: 'Target https URL. Plain http is only allowed for loopback addresses.',
@@ -79,23 +83,52 @@ const TOOLS = [
         },
         headers: {
           type: 'object',
-          description: 'Additional request headers. The secret header is set last and wins.',
+          description:
+            'Additional request headers (max 30, no duplicate names). Required when using body_template: Content-Type ("application/x-www-form-urlencoded" or "application/json"). The secret header is set last and wins.',
           additionalProperties: { type: 'string' },
         },
         body: {
           type: 'string',
-          description: 'Optional request body (not allowed for GET/HEAD, max 64 KiB).',
+          description:
+            'Optional raw request body (not allowed for GET/HEAD, mutually exclusive with body_template, max 64 KiB).',
+        },
+        body_template: {
+          type: 'string',
+          description:
+            'Template body containing {{placeholder}} tokens (not allowed for GET/HEAD, max 64 KiB). Requires secrets array and Content-Type "application/x-www-form-urlencoded" or "application/json".',
+        },
+        secrets: {
+          type: 'array',
+          maxItems: 16,
+          description:
+            'Secrets to substitute into body_template (max 16). Each entry maps a stored secret name to an exact {{placeholder}} token. Every secret must allow the target URL origin.',
+          items: {
+            type: 'object',
+            properties: {
+              name: { type: 'string', description: 'Secret name (case-sensitive).' },
+              placeholder: {
+                type: 'string',
+                description: 'Exact {{placeholder}} token present in body_template.',
+              },
+              value_prefix: {
+                type: 'string',
+                description: 'Optional literal prefix prepended before Content-Type encoding (default "").',
+              },
+            },
+            required: ['name', 'placeholder'],
+            additionalProperties: false,
+          },
         },
         header_name: {
           type: 'string',
-          description: 'Header that receives the credential (default Authorization).',
+          description: 'Header that receives secret_name (default Authorization).',
         },
         value_prefix: {
           type: 'string',
-          description: 'Prefix before the credential, e.g. "Bearer " or "" (default "Bearer ").',
+          description: 'Prefix before secret_name, e.g. "Bearer " or "" (default "Bearer ").',
         },
       },
-      required: ['secret_name', 'url'],
+      required: ['url'],
       additionalProperties: false,
     },
   },
@@ -189,6 +222,20 @@ const HANDLERS = {
         method: input.method,
         headers: input.headers,
         body: input.body,
+        bodyTemplate: input.body_template,
+        secrets: Array.isArray(input.secrets)
+          ? input.secrets.map((entry) =>
+              entry && typeof entry === 'object' && !Array.isArray(entry)
+                ? {
+                    name: entry.name,
+                    placeholder: entry.placeholder,
+                    ...(entry.value_prefix !== undefined
+                      ? { valuePrefix: entry.value_prefix }
+                      : {}),
+                  }
+                : entry,
+            )
+          : input.secrets,
         headerName: input.header_name,
         valuePrefix: input.value_prefix,
       },
@@ -304,14 +351,20 @@ Every MCP process must be given SECRETS_AGENT_TOKEN (a token created in the Secr
 
 use_secret_http ARGUMENTS
 - project: exact project name, case-sensitive.
-- secret_name: exact secret name, case-sensitive.
+- secret_name: exact header secret name, case-sensitive (optional if using body_template + secrets).
 - url: https only (plain http is allowed only for 127.0.0.1, ::1, and localhost). Credentials inside the URL are rejected.
-- method: GET, POST, PUT, PATCH, DELETE, or HEAD. Default GET. GET and HEAD cannot carry a body.
-- body: a string, max 64 KiB. JSON.stringify objects yourself.
-- headers: extra headers as an object of strings, max 30. Use for Content-Type, Accept, X-Auth-Email, and similar.
-- header_name: which header receives the secret. Default "Authorization".
-- value_prefix: text placed before the secret. Default "Bearer ". Set "" to send the raw value.
-Returns { status, statusText, contentType, body, truncated }. Treat it like any HTTP response. A 401 or 403 means the credential or its permissions are wrong for that service: report it, do not retry blindly.
+- method: GET, POST, PUT, PATCH, DELETE, or HEAD. Default GET. GET and HEAD cannot carry a body or body_template.
+- body: a raw string, max 64 KiB. Mutually exclusive with body_template.
+- body_template: template string containing {{placeholder}} tokens, max 64 KiB. Requires headers["Content-Type"] set to "application/x-www-form-urlencoded" or "application/json" (valid JSON with every placeholder inside a quoted string). Substituted in a single pass with strict Content-Type encoding.
+- secrets: array of up to 16 { name, placeholder, value_prefix? } entries for body_template. Every secret must allow the target destination origin.
+- headers: extra headers as an object of strings, max 30 (no duplicate header names). Use for Content-Type, Accept, X-Auth-Email, and similar.
+- header_name: which header receives secret_name. Default "Authorization".
+- value_prefix: text placed before secret_name. Default "Bearer ". Set "" to send the raw value.
+Returns { status, statusText, contentType, body, truncated } with all raw and encoded secret variants redacted. Treat it like any HTTP response. A 401 or 403 means the credential or its permissions are wrong for that service: report it, do not retry blindly.
+
+BODY TEMPLATE RECIPES
+- OAuth 2.0 token refresh (3 secrets): method "POST", headers { "Content-Type": "application/x-www-form-urlencoded" }, secrets [{ "name": "OAUTH_CLIENT_ID", "placeholder": "{{client_id}}" }, { "name": "OAUTH_CLIENT_SECRET", "placeholder": "{{client_secret}}" }, { "name": "OAUTH_REFRESH_TOKEN", "placeholder": "{{refresh_token}}" }], body_template "grant_type=refresh_token&client_id={{client_id}}&client_secret={{client_secret}}&refresh_token={{refresh_token}}".
+- JSON API body: headers { "Content-Type": "application/json" }, body_template "{\"apiKey\":\"{{api_key}}\"}" (placeholders always inside quoted JSON strings).
 
 HEADER RECIPES
 - GitHub REST API: defaults are correct (Authorization: Bearer <token>).

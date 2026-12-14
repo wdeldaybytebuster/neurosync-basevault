@@ -54,12 +54,34 @@ not return the credential.
 - `header_name` defaults to `Authorization`; `value_prefix` defaults to `Bearer `.
   Set `value_prefix` to `""` for raw keys and use `header_name` for headers such
   as `X-API-Key`.
-- Extra `headers` are allowed; the secret header is set last and wins.
-- GET/HEAD cannot carry a body. Bodies are capped at 64 KiB, and responses over
-  64 KiB come back truncated.
+- For multi-secret form or JSON bodies (such as OAuth 2.0 `refresh_token` flows),
+  omit `secret_name` (or combine both) and supply `body_template` + `secrets`
+  (up to 16 entries `{ name, placeholder, value_prefix? }`) along with an
+  explicit `headers["Content-Type"]` of `"application/x-www-form-urlencoded"` or
+  `"application/json"`. Every secret referenced must allow the target origin.
+- Extra `headers` are allowed (no duplicate header names); the secret header is
+  set last and wins.
+- GET/HEAD cannot carry `body` or `body_template`. Bodies are capped at 64 KiB,
+  and responses over 64 KiB come back truncated. Raw and URL/JSON-encoded
+  variants of every injected secret are redacted from responses.
 - One request per call. Multi-step protocols (OAuth device flow, AWS SigV4,
   HTTP Basic username/password) are not supported. Ask the human for a
-  header-based token instead.
+  header-based token or stored OAuth credentials instead.
+
+```json
+{
+  "project": "acme-api",
+  "url": "https://oauth2.example.com/token",
+  "method": "POST",
+  "headers": { "Content-Type": "application/x-www-form-urlencoded" },
+  "secrets": [
+    { "name": "OAUTH_CLIENT_ID", "placeholder": "{{client_id}}" },
+    { "name": "OAUTH_CLIENT_SECRET", "placeholder": "{{client_secret}}" },
+    { "name": "OAUTH_REFRESH_TOKEN", "placeholder": "{{refresh_token}}" }
+  ],
+  "body_template": "grant_type=refresh_token&client_id={{client_id}}&client_secret={{client_secret}}&refresh_token={{refresh_token}}"
+}
+```
 
 ## Cloning a private repository
 

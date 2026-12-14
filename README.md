@@ -12,13 +12,13 @@
 
 <p align="center">
   <a href="https://github.com/wdeldaybytebuster/neurosync-basevault/actions/workflows/ci.yml"><img src="https://github.com/wdeldaybytebuster/neurosync-basevault/actions/workflows/ci.yml/badge.svg" alt="CI status" /></a>
-  <img src="https://img.shields.io/badge/version-v3.1.0--beta.1-D4AF37" alt="v3.1.0-beta.1" />
+  <img src="https://img.shields.io/badge/version-v3.1.0--beta.2-D4AF37" alt="v3.1.0-beta.2" />
   <img src="https://img.shields.io/badge/license-MIT-10B981" alt="License MIT" />
   <img src="https://img.shields.io/badge/node-%3E%3D24-339933" alt="Node.js 24 or newer" />
   <img src="https://img.shields.io/badge/dependencies-0-08090C" alt="Zero runtime dependencies" />
 </p>
 
-> **Public Beta `v3.1.0-beta.1` · Open-Core.** The Core is permanently MIT.
+> **Public Beta `v3.1.0-beta.2` · Open-Core.** The Core is permanently MIT.
 > Testing the Beta? [Send feedback](https://github.com/wdeldaybytebuster/neurosync-basevault/issues/new?template=beta_feedback.yml)
 > and [star the repository](https://github.com/wdeldaybytebuster/neurosync-basevault)
 > so other developers and agents can find it.
@@ -33,7 +33,7 @@
 
 *The collapsible 3-pane cockpit (`[` / `]`) with a live audit inspector on the right. Demo data only.*
 
-**Package `v3.1.0` · Public Beta `v3.1.0-beta.1` · Vault schema `v2`**
+**Package `v3.1.0` · Public Beta `v3.1.0-beta.2` · Vault schema `v2`**
 
 Your agent gets a credential **by name**, never by value. HTTP calls and private
 git clones are proxied through a loopback daemon that decrypts the secret, injects
@@ -151,13 +151,17 @@ Full walkthrough: [docs/QUICKSTART.md](docs/QUICKSTART.md).
 | Zed | `Secrets connect zed` | user, project | `~/.config/zed/settings.json` | `./.zed/settings.json` |
 | Generic | `Secrets connect generic --print --format json\|toml\|yaml` (or `--path <file>`) | print / `--path` | stdout or `--path <file>` | — |
 
-Options: `--scope user|project`, `--path <file>`, `--token`, `--token-file`,
-`--print`, `--format json|toml|yaml`, `--no-verify`, `--list`.
+Options: `--scope user|project`, `--path <file>`, `--token`, `--token-file` (`0600`),
+`--print`, `--with-token`, `--format json|toml|yaml`, `--no-verify`, `--list`.
 
-The token can come from `--token`, `--token-file`, `SECRETS_AGENT_TOKEN`, or a
-hidden TTY prompt. It is never echoed or logged. Use the hidden prompt when an
-agent runs the command, so the token stays out of the transcript; use `--token`
-only in a shell you control, and clear history afterwards.
+The token can come from `--token`, `--token-file` (requiring strict `0600`
+permissions with no group/world access), `SECRETS_AGENT_TOKEN`, or a hidden TTY
+prompt. It is never echoed or logged, and `--print` outputs a
+`<PASTE_YOUR_SVA_TOKEN_HERE>` placeholder unless `--with-token` is passed. Use
+the hidden prompt default in the UI (recommended, or when an agent runs the
+command) so tokens stay out of shell history and transcripts; use `--token` only
+when explicitly opted into in a shell you control. Project-scope writes inside
+a Git repo are also excluded via `.git/info/exclude`.
 
 The UI token dialog also offers a harness selector with a ready-to-paste command
 and a token-free setup prompt for your agent.
@@ -187,10 +191,15 @@ git_clone {
                                      -> { ok: true, destination: "..." }
 ```
 
-`use_secret_http` sends one request to an allowlisted origin. `header_name`
-defaults to `Authorization` and `value_prefix` to `Bearer `; raw keys use
-`header_name: "X-API-Key"` with `value_prefix: ""`. Query-string keys, HTTP Basic,
-AWS SigV4, OAuth device flow, and git push are deliberately unsupported.
+`use_secret_http` sends one request to an allowlisted origin. It supports header
+injection (`header_name` defaults to `Authorization`, `value_prefix` defaults to
+`Bearer `; raw keys use `header_name: "X-API-Key"` with `value_prefix: ""`),
+multi-secret form/JSON body template injection (`body_template` + `secrets`
+with `Content-Type` `application/x-www-form-urlencoded` or `application/json`,
+up to 16 secrets per request), or both combined. Every referenced secret must
+allow the target origin, and raw plus URL/JSON-encoded secret variants are
+redacted from responses. Query-string keys, HTTP Basic, AWS SigV4, multi-request
+OAuth device flow, and git push are unsupported.
 
 ## Security at a glance
 

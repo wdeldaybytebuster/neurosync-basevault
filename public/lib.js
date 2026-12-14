@@ -154,20 +154,25 @@ export function shellQuote(value) {
 
 /**
  * Terminal command that writes the harness config (or prints a snippet for
- * `generic`). Copying this into a shell keeps the real token out of the agent
- * conversation, but the token does land in shell history, so the dialog
- * recommends clearing it afterwards.
+ * `generic`). By default it omits `--token` so the CLI prompts with hidden
+ * input and keeps the raw token out of shell history and `/proc/<pid>/cmdline`.
+ * Callers can opt into inline `--token` via `{ includeToken: true }`.
  */
-export function connectCommand(harness, token, { format = 'json' } = {}) {
+export function connectCommand(harness, token = '', { format = 'json', includeToken = false } = {}) {
   const id = resolveConnectHarnessId(harness);
   const fmt = GENERIC_FORMATS.includes(format) ? format : 'json';
   const value = String(token ?? '').trim();
   if (id === 'generic') {
     const base = `Secrets connect generic --print --format ${fmt}`;
-    return value ? `${base} --token ${shellQuote(value)}` : base;
+    return includeToken && value ? `${base} --with-token --token ${shellQuote(value)}` : base;
   }
-  if (!value) return `Secrets connect ${id}`;
+  if (!includeToken || !value) return `Secrets connect ${id}`;
   return `Secrets connect ${id} --token ${shellQuote(value)}`;
+}
+
+/** Masks each non-newline character with a bullet for cross-browser preview. */
+export function maskSecretPreview(value) {
+  return String(value ?? '').replace(/[^\r\n]/g, '•');
 }
 
 /**
@@ -314,7 +319,11 @@ export function formatAuditEvent(entry) {
   const event = typeof entry?.event === 'string' ? entry.event : 'unknown';
   const [label, tone] = AUDIT_LABELS[event] ?? [event, 'neutral'];
   const parts = [];
-  if (typeof entry?.name === 'string' && entry.name) parts.push(entry.name);
+  if (Array.isArray(entry?.secretNames) && entry.secretNames.length > 1) {
+    parts.push(entry.secretNames.join(', '));
+  } else if (typeof entry?.name === 'string' && entry.name) {
+    parts.push(entry.name);
+  }
   if (typeof entry?.project === 'string' && entry.project) parts.push(entry.project);
   if (typeof entry?.newName === 'string' && entry.newName) parts.push(`-> ${entry.newName}`);
   if (typeof entry?.agent === 'string' && entry.agent) parts.push(entry.agent);

@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  MAX_SCRYPT_MAXMEM,
+  assertSupportedKdf,
   canonicalJson,
   computeMetaMac,
   createMasterKey,
@@ -16,6 +18,7 @@ import {
   hashToken,
   normalizeKeyCode,
   parseAgentToken,
+  scryptRequiredMemory,
   unwrapMasterKey,
   validateKeyCodeInput,
   verifyMetaMac,
@@ -173,4 +176,29 @@ test('agent tokens expose only a token id and a hash of the secret', () => {
   assert.equal(parseAgentToken('sva_short_secret'), null);
   assert.equal(parseAgentToken(null), null);
   assert.equal(parseAgentToken(` ${token} `).tokenId, tokenId);
+});
+
+test('R7: every KDF configuration accepted by assertSupportedKdf derives keys under maxmem', async () => {
+  const salt = generateSalt(16);
+  const validCases = [
+    { type: 'scrypt', N: 16384, r: 8, p: 1, keylen: 32 },
+    { type: 'scrypt', N: 65536, r: 8, p: 1, keylen: 32 },
+    { type: 'scrypt', N: 65536, r: 8, p: 1, keylen: 32, maxmem: 1024 },
+    { type: 'scrypt', N: 32768, r: 16, p: 4, keylen: 32 },
+  ];
+  for (const params of validCases) {
+    assertSupportedKdf(params);
+    assert.ok(scryptRequiredMemory(params.N, params.r, params.p) <= MAX_SCRYPT_MAXMEM);
+    const derived = await derivePassphraseKey('kdf alignment passphrase', salt, params);
+    assert.equal(derived.length, 32);
+  }
+
+  for (const bad of [
+    { type: 'scrypt', N: 131072, r: 8, p: 1, keylen: 32 },
+    { type: 'scrypt', N: 262144, r: 8, p: 1, keylen: 32 },
+    { type: 'scrypt', N: 65536, r: 16, p: 1, keylen: 32 },
+  ]) {
+    assert.throws(() => assertSupportedKdf(bad));
+    await assert.rejects(() => derivePassphraseKey('kdf alignment passphrase', salt, bad));
+  }
 });

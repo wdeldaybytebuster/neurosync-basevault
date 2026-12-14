@@ -22,6 +22,7 @@ import {
   formatUsedLabel,
   isCountdownExpired,
   isSessionLoss,
+  maskSecretPreview,
   parsePaneState,
   resolveConnectHarnessId,
   selfSetupPrompt,
@@ -154,20 +155,25 @@ test('connect helpers cover every supported harness', () => {
   assert.equal(connectHarnessLabel('copilot'), 'VS Code / GitHub Copilot (copilot)');
 });
 
-test('every UI harness option produces a parseable command and a token-free prompt', () => {
+test('every UI harness option produces a hidden-prompt default command, opt-in --token command, and a token-free prompt', () => {
   const sampleToken = 'sva_test_token';
   for (const { id } of CONNECT_HARNESSES) {
     if (id === 'generic') {
       for (const format of GENERIC_FORMATS) {
-        const cmd = connectCommand(id, sampleToken, { format });
+        const defaultCmd = connectCommand(id, sampleToken, { format });
+        assert.equal(defaultCmd, `Secrets connect generic --print --format ${format}`);
+        assert.doesNotMatch(defaultCmd, /sva_/);
+
+        const cmd = connectCommand(id, sampleToken, { format, includeToken: true });
         assert.equal(
           cmd,
-          `Secrets connect generic --print --format ${format} --token ${sampleToken}`,
+          `Secrets connect generic --print --format ${format} --with-token --token ${sampleToken}`,
         );
         const tokens = cmd.split(' ').slice(2);
         const parsed = parseConnectArgs(tokens);
         assert.equal(parsed.harness, 'generic');
         assert.equal(parsed.print, true);
+        assert.equal(parsed.withToken, true);
         assert.equal(parsed.format, format);
         assert.equal(parsed.token, sampleToken);
 
@@ -180,7 +186,11 @@ test('every UI harness option produces a parseable command and a token-free prom
       continue;
     }
 
-    const cmd = connectCommand(id, sampleToken);
+    const defaultCmd = connectCommand(id, sampleToken);
+    assert.equal(defaultCmd, `Secrets connect ${id}`);
+    assert.doesNotMatch(defaultCmd, /sva_/);
+
+    const cmd = connectCommand(id, sampleToken, { includeToken: true });
     assert.equal(cmd, `Secrets connect ${id} --token ${sampleToken}`);
     const parsed = parseConnectArgs(cmd.split(' ').slice(2));
     assert.equal(parsed.harness, id);
@@ -192,19 +202,22 @@ test('every UI harness option produces a parseable command and a token-free prom
     assert.match(prompt, /Agent token \(input hidden\):/);
   }
 
-  const agyCmd = connectCommand('agy', sampleToken);
+  const agyDefault = connectCommand('agy', sampleToken);
+  assert.equal(agyDefault, 'Secrets connect antigravity');
+  const agyCmd = connectCommand('agy', sampleToken, { includeToken: true });
   assert.equal(agyCmd, `Secrets connect antigravity --token ${sampleToken}`);
   const agyPrompt = selfSetupPrompt('agy');
   assert.doesNotMatch(agyPrompt, /sva_/);
   assert.match(agyPrompt, /Secrets connect agy/);
 });
 
-test('public/index.html wires the harness, format, command, and prompt controls', async () => {
+test('public/index.html wires the harness, format, opt-in token toggle, command, and prompt controls', async () => {
   const html = await fs.readFile(path.join(import.meta.dirname, '..', 'public', 'index.html'), 'utf8');
   for (const id of [
     'agent-token-harness',
     'agent-token-format-field',
     'agent-token-format',
+    'agent-token-include-flag',
     'agent-token-command',
     'agent-token-prompt',
   ]) {
@@ -212,22 +225,27 @@ test('public/index.html wires the harness, format, command, and prompt controls'
   }
 });
 
-test('connectCommand quotes shell-unsafe tokens and omits empty ones', () => {
+test('connectCommand defaults to hidden prompt and quotes shell-unsafe tokens when opted in', () => {
+  assert.equal(connectCommand('opencode', 'sva_abc123'), 'Secrets connect opencode');
   assert.equal(
-    connectCommand('opencode', 'sva_abc123'),
+    connectCommand('opencode', 'sva_abc123', { includeToken: true }),
     'Secrets connect opencode --token sva_abc123',
   );
   assert.equal(
-    connectCommand('codex', "sva_ab'cd"),
+    connectCommand('codex', "sva_ab'cd", { includeToken: true }),
     "Secrets connect codex --token 'sva_ab'\\''cd'",
   );
-  assert.equal(connectCommand('cursor', ''), 'Secrets connect cursor');
+  assert.equal(connectCommand('cursor', '', { includeToken: true }), 'Secrets connect cursor');
   assert.equal(shellQuote('plain-token_1'), 'plain-token_1');
   assert.equal(shellQuote('a b'), "'a b'");
 });
 
 test('unknown harnesses fall back to the first entry instead of injecting markup', () => {
-  assert.equal(connectCommand('<img src=x>', 'sva_x'), 'Secrets connect opencode --token sva_x');
+  assert.equal(connectCommand('<img src=x>', 'sva_x'), 'Secrets connect opencode');
+  assert.equal(
+    connectCommand('<img src=x>', 'sva_x', { includeToken: true }),
+    'Secrets connect opencode --token sva_x',
+  );
   assert.match(selfSetupPrompt('<script>'), /OpenCode/);
   assert.match(selfSetupPrompt('openai;&rm -rf'), /OpenCode/);
 });
@@ -240,9 +258,33 @@ test('the self-setup prompt never contains a token', () => {
   assert.doesNotMatch(prompt, /sva_/);
 });
 
-test('the terminal command carries the real token for copy-paste', () => {
-  const command = connectCommand('claude', 'sva_live_example');
+test('the terminal command carries the real token only when opted in', () => {
+  assert.equal(connectCommand('claude', 'sva_live_example'), 'Secrets connect claude');
+  const command = connectCommand('claude', 'sva_live_example', { includeToken: true });
   assert.match(command, /--token sva_live_example$/);
+});
+
+test('maskSecretPreview masks characters while preserving line breaks', () => {
+  assert.equal(maskSecretPreview('abc\ndef\r\n12'), '•••\n•••\r\n••');
+  assert.equal(maskSecretPreview(''), '');
+  assert.equal(maskSecretPreview(null), '');
+});
+
+test('cross-browser secret masking, keycode password toggles, and cross-tab lock are wired', async () => {
+  const html = await fs.readFile(path.join(import.meta.dirname, '..', 'public', 'index.html'), 'utf8');
+  const css = await fs.readFile(path.join(import.meta.dirname, '..', 'public', 'styles.css'), 'utf8');
+  const app = await fs.readFile(path.join(import.meta.dirname, '..', 'public', 'app.js'), 'utf8');
+
+  assert.doesNotMatch(css, /-webkit-text-security/i);
+  assert.match(css, /\.secret-mask-mirror/);
+  assert.ok(html.includes('id="secret-value-mirror"'));
+  for (const id of ['unlock-keycode', 'step-up-keycode', 'rotate-current-keycode']) {
+    assert.match(html, new RegExp(`id="${id}"[^>]*type="password"`));
+    assert.ok(html.includes(`data-toggle-password="${id}"`), `missing toggle for ${id}`);
+  }
+  assert.match(app, /notifyVaultLocked/);
+  assert.match(app, /type:\s*'locked'/);
+  assert.match(app, /clearClipboardOnLockBestEffort/);
 });
 
 test('pane state persistence helpers validate and default cleanly', () => {

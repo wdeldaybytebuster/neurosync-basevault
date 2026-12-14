@@ -39,10 +39,10 @@ All harnesses accept the same sources, in this order:
 
 | Source | Use when |
 | --- | --- |
-| `--token sva_...` | You control the shell and will clear history |
-| `--token-file <path>` | A secret manager wrote a `0600` file |
+| `--token sva_...` | Opt-in inline flag in a shell you control; clear history afterwards |
+| `--token-file <path>` | A file with strict `0600` permissions (no group or world bits) |
 | `SECRETS_AGENT_TOKEN` | An orchestrator injects the environment |
-| Hidden TTY prompt | Default when none of the above is set |
+| Hidden TTY prompt | Default when none of the above is set (also the UI default command) |
 
 ```bash
 Secrets connect cursor
@@ -65,9 +65,14 @@ Secrets connect codex --print
 - `--scope user` (default) writes the user-level config.
 - `--scope project` writes a repository-local config where the harness supports
   one (`opencode`, `claude`, `cursor`, `antigravity`/`agy`, `codex`, `freebuff`,
-  `qwen`, `vscode`/`copilot`, `zed`). Windsurf, Cline, and Roo are user-only.
+  `qwen`, `vscode`/`copilot`, `zed`). Inside a Git repository, BaseVault
+  automatically appends newly written project-scope files to `.git/info/exclude`
+  if not already ignored (and prints a notice); Windsurf, Cline, and Roo are
+  user-only.
 - `--path` overrides the resolved file. It accepts `~` expansion.
-- `--print` writes nothing; it prints the snippet for the selected harness.
+- `--print` writes nothing; it prints the snippet for the selected harness
+  with `<PASTE_YOUR_SVA_TOKEN_HERE>` (even if `SECRETS_AGENT_TOKEN` is set),
+  unless `--with-token` is explicitly passed.
 - `--format json|toml|yaml` applies to `--print` for generic clients.
 - `--no-verify` skips the post-write MCP handshake.
 

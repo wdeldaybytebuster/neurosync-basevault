@@ -1560,3 +1560,311 @@ test('GET /api/audit enforces auth, validates limit, reads rotated logs newest-f
   assert.equal(afterVaultLock.status, 401);
   assert.equal(afterVaultLock.data.code, 'LOCKED');
 });
+
+test('R2: concurrent POST /api/rotate requests return 409 ROTATION_IN_PROGRESS without corrupting the vault', async (t) => {
+  const { daemon } = await makeDaemon(t);
+  const browser = await makeBrowser(daemon.url);
+  const passA = 'daemon concurrent rotate pass A';
+  const passB = 'daemon concurrent rotate pass B';
+  const passC = 'daemon concurrent rotate pass C';
+
+  const setup = await browser.request('/api/setup', {
+    method: 'POST',
+    body: { method: 'passphrase', passphrase: passA },
+  });
+  assert.equal(setup.status, 200);
+
+  const first = browser.request('/api/rotate', {
+    method: 'POST',
+    body: {
+      current: { method: 'passphrase', credential: passA },
+      next: { method: 'passphrase', passphrase: passB },
+      rotateMasterKey: true,
+    },
+  });
+  const second = browser.request('/api/rotate', {
+    method: 'POST',
+    body: {
+      current: { method: 'passphrase', credential: passA },
+      next: { method: 'passphrase', passphrase: passC },
+      rotateMasterKey: true,
+    },
+  });
+
+  const [r1, r2] = await Promise.all([first, second]);
+  const statuses = [r1.status, r2.status].sort((a, b) => a - b);
+  assert.deepEqual(statuses, [200, 409], JSON.stringify({ r1, r2 }));
+  const conflict = r1.status === 409 ? r1 : r2;
+  assert.equal(conflict.data.code, 'ROTATION_IN_PROGRESS');
+  assert.equal(conflict.headers.get('retry-after'), '1');
+});
+
+test('R3: locking during an in-flight /api/unlock or /api/step-up prevents unlock and stepUpToken issuance', async (t) => {
+  const { daemon } = await makeDaemon(t);
+  const browser = await makeBrowser(daemon.url);
+  const passphrase = 'daemon lock race passphrase value';
+
+  const setup = await browser.request('/api/setup', {
+    method: 'POST',
+    body: { method: 'passphrase', passphrase },
+  });
+  assert.equal(setup.status, 200);
+
+  // Race /api/step-up against /mcp-api/lock while unlocked.
+  const stepUpPromise = browser.request('/api/step-up', {
+    method: 'POST',
+    body: { purpose: 'reveal', method: 'passphrase', credential: passphrase },
+  });
+  const lock1 = await mcpRequest(daemon, 'lock', { body: {} });
+  assert.equal(lock1.status, 200);
+  const stepUpRes = await stepUpPromise;
+  assert.equal(stepUpRes.status, 401);
+  assert.equal(stepUpRes.data.code, 'LOCKED');
+  assert.equal(stepUpRes.data.stepUpToken, undefined);
+  assert.equal(daemon.vault.isUnlocked, false);
+
+  // Race /api/unlock against /mcp-api/lock while locked.
+  const unlockPromise = browser.request('/api/unlock', {
+    method: 'POST',
+    body: { method: 'passphrase', credential: passphrase },
+  });
+  const lock2 = await mcpRequest(daemon, 'lock', { body: {} });
+  assert.equal(lock2.status, 200);
+  const unlockRes = await unlockPromise;
+  assert.equal(unlockRes.status, 401);
+  assert.equal(unlockRes.data.code, 'LOCKED');
+  assert.equal(daemon.vault.isUnlocked, false);
+
+  const session = await browser.request('/api/session');
+  assert.equal(session.data.locked, true);
+  assert.equal(session.data.stepUpRequired, true);
+});
+
+test('Option A outbound multi-secret body/form injection, atomic authorization, redaction, and audit', async (t) => {
+  const { daemon, dataDir } = await makeDaemon(t);
+  const browser = await makeBrowser(daemon.url);
+  await browser.request('/api/setup', {
+    method: 'POST',
+    body: { method: 'passphrase', passphrase: 'option a passphrase' },
+  });
+
+  const proj = await browser.request('/api/projects', {
+    method: 'POST',
+    body: { name: 'OAuthApp' },
+  });
+  assert.equal(proj.status, 200);
+  const projectId = proj.data.project.id;
+
+  const otherProj = await browser.request('/api/projects', {
+    method: 'POST',
+    body: { name: 'OtherProject' },
+  });
+  assert.equal(otherProj.status, 200);
+
+  let upstreamHits = 0;
+  let lastRequest = null;
+  let echoSecretsOnNext = false;
+  const upstream = http.createServer((req, res) => {
+    upstreamHits += 1;
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      const rawBody = Buffer.concat(chunks).toString('utf8');
+      lastRequest = { method: req.method, url: req.url, headers: req.headers, body: rawBody };
+      if (echoSecretsOnNext) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            error: 'invalid_grant',
+            echoed: rawBody,
+            extraHeader: req.headers['x-api-key'] || null,
+          }),
+        );
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          access_token: 'short-lived-access-token',
+          token_type: 'Bearer',
+          expires_in: 3600,
+          receivedKeys: Array.from(new URLSearchParams(rawBody).keys()),
+        }),
+      );
+    });
+  });
+  await new Promise((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+  const upstreamPort = upstream.address().port;
+  const targetOrigin = `http://127.0.0.1:${upstreamPort}`;
+  t.after(() => new Promise((resolve) => upstream.close(resolve)));
+
+  const clientId = 'cid-12345.apps.example';
+  const clientSecret = 'csec+super&secret="line"\nval';
+  const refreshToken = '1//refresh_token&evil=injected';
+  const headerApiKey = 'hdr-api-key-9876';
+
+  const makeSecret = async (name, value, allowedOrigins = [targetOrigin], pid = projectId) => {
+    const res = await browser.request('/api/secrets', {
+      method: 'POST',
+      body: { name, value, projectId: pid, allowedOrigins },
+    });
+    assert.equal(res.status, 200);
+    return res.data.secret;
+  };
+
+  const s1 = await makeSecret('OAUTH_CLIENT_ID', clientId);
+  const s2 = await makeSecret('OAUTH_CLIENT_SECRET', clientSecret);
+  const s3 = await makeSecret('OAUTH_REFRESH_TOKEN', refreshToken);
+  await makeSecret('API_HEADER_KEY', headerApiKey);
+  await makeSecret('WRONG_ORIGIN_SECRET', 'wrong-origin-val', ['https://other.example']);
+  await makeSecret('CROSS_PROJ_SECRET', 'cross-proj-val', [targetOrigin], otherProj.data.project.id);
+
+  const agent = await createAgent(browser, 'oauth-agent', [projectId]);
+
+  // AT2: Unresolved {{extra}} fails with coded 400 and makes ZERO upstream requests.
+  const unresolved = await mcpRequest(daemon, 'use', {
+    agent: agent.token,
+    body: {
+      project: 'OAuthApp',
+      url: `${targetOrigin}/token`,
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      secrets: [{ name: 'OAUTH_CLIENT_ID', placeholder: '{{client_id}}' }],
+      bodyTemplate: 'grant_type=refresh_token&client_id={{client_id}}&extra={{extra}}',
+    },
+  });
+  assert.equal(unresolved.status, 400);
+  assert.equal(unresolved.data.code, 'UNRESOLVED_PLACEHOLDER');
+  assert.equal(upstreamHits, 0);
+
+  // AT3: 2nd secret denied for target origin aborts atomically (0 hits, S1 usage still null).
+  const deniedOrigin = await mcpRequest(daemon, 'use', {
+    agent: agent.token,
+    body: {
+      project: 'OAuthApp',
+      url: `${targetOrigin}/token`,
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      secrets: [
+        { name: 'OAUTH_CLIENT_ID', placeholder: '{{client_id}}' },
+        { name: 'WRONG_ORIGIN_SECRET', placeholder: '{{client_secret}}' },
+      ],
+      bodyTemplate: 'client_id={{client_id}}&client_secret={{client_secret}}',
+    },
+  });
+  assert.equal(deniedOrigin.status, 403);
+  assert.equal(deniedOrigin.data.code, 'DESTINATION_NOT_ALLOWED');
+  assert.equal(upstreamHits, 0);
+  assert.equal(daemon.vault.usage.secrets[s1.id] ?? null, null);
+
+  // Cross-project 2nd secret is inaccessible from OAuthApp scope -> 404 & 0 hits & S1 untouched.
+  const crossProject = await mcpRequest(daemon, 'use', {
+    agent: agent.token,
+    body: {
+      project: 'OAuthApp',
+      url: `${targetOrigin}/token`,
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      secrets: [
+        { name: 'OAUTH_CLIENT_ID', placeholder: '{{client_id}}' },
+        { name: 'CROSS_PROJ_SECRET', placeholder: '{{other}}' },
+      ],
+      bodyTemplate: 'client_id={{client_id}}&other={{other}}',
+    },
+  });
+  assert.equal(crossProject.status, 404);
+  assert.equal(upstreamHits, 0);
+  assert.equal(daemon.vault.usage.secrets[s1.id] ?? null, null);
+
+  // AT1: 3-secret OAuth 2.0 application/x-www-form-urlencoded refresh (body-only, no Auth header).
+  const refreshed = await mcpRequest(daemon, 'use', {
+    agent: agent.token,
+    body: {
+      project: 'OAuthApp',
+      url: `${targetOrigin}/token`,
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      secrets: [
+        { name: 'OAUTH_CLIENT_ID', placeholder: '{{client_id}}' },
+        { name: 'OAUTH_CLIENT_SECRET', placeholder: '{{client_secret}}' },
+        { name: 'OAUTH_REFRESH_TOKEN', placeholder: '{{refresh_token}}' },
+      ],
+      bodyTemplate:
+        'grant_type=refresh_token&client_id={{client_id}}&client_secret={{client_secret}}&refresh_token={{refresh_token}}',
+    },
+  });
+  assert.equal(refreshed.status, 200);
+  assert.equal(upstreamHits, 1);
+  assert.equal(lastRequest.headers.authorization, undefined);
+  const sentParams = new URLSearchParams(lastRequest.body);
+  assert.equal(sentParams.get('grant_type'), 'refresh_token');
+  assert.equal(sentParams.get('client_id'), clientId);
+  assert.equal(sentParams.get('client_secret'), clientSecret);
+  assert.equal(sentParams.get('refresh_token'), refreshToken);
+  assert.ok(daemon.vault.usage.secrets[s1.id]);
+  assert.ok(daemon.vault.usage.secrets[s2.id]);
+  assert.ok(daemon.vault.usage.secrets[s3.id]);
+
+  // AT4: Response-body redaction covers ALL substituted secrets + combined header secret on 400 echo.
+  echoSecretsOnNext = true;
+  const echoed = await mcpRequest(daemon, 'use', {
+    agent: agent.token,
+    body: {
+      project: 'OAuthApp',
+      name: 'API_HEADER_KEY',
+      headerName: 'X-API-Key',
+      valuePrefix: '',
+      url: `${targetOrigin}/token`,
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      secrets: [
+        { name: 'OAUTH_CLIENT_ID', placeholder: '{{client_id}}' },
+        { name: 'OAUTH_CLIENT_SECRET', placeholder: '{{client_secret}}' },
+        { name: 'OAUTH_REFRESH_TOKEN', placeholder: '{{refresh_token}}' },
+      ],
+      bodyTemplate:
+        'grant_type=refresh_token&client_id={{client_id}}&client_secret={{client_secret}}&refresh_token={{refresh_token}}',
+    },
+  });
+  assert.equal(echoed.status, 200);
+  assert.equal(echoed.data.status, 400);
+  const serialized = JSON.stringify(echoed.data);
+  for (const val of [clientId, clientSecret, refreshToken, headerApiKey]) {
+    assert.equal(serialized.includes(val), false);
+    assert.equal(serialized.includes(encodeURIComponent(val)), false);
+  }
+  echoSecretsOnNext = false;
+
+  // AT5: Existing single-header mode remains unchanged.
+  const singleHeader = await mcpRequest(daemon, 'use', {
+    agent: agent.token,
+    body: {
+      project: 'OAuthApp',
+      name: 'API_HEADER_KEY',
+      headerName: 'Authorization',
+      valuePrefix: 'Bearer ',
+      url: `${targetOrigin}/legacy`,
+      method: 'GET',
+    },
+  });
+  assert.equal(singleHeader.status, 200);
+  assert.equal(lastRequest.headers.authorization, `Bearer ${headerApiKey}`);
+
+  // Verify audit.log holds ONE mcp_use per successful call, metadata secretNames only, zero values.
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  const rawAudit = await fs.readFile(path.join(dataDir, 'audit.log'), 'utf8');
+  for (const secretVal of [clientId, clientSecret, refreshToken, headerApiKey]) {
+    assert.equal(rawAudit.includes(secretVal), false);
+  }
+  const entries = rawAudit.trim().split('\n').map((line) => JSON.parse(line));
+  const multiUse = entries.find(
+    (entry) => entry.event === 'mcp_use' && Array.isArray(entry.secretNames) && entry.secretCount === 3,
+  );
+  assert.ok(multiUse, 'expected a 3-secret mcp_use audit entry');
+  assert.deepEqual(multiUse.secretNames, [
+    'OAUTH_CLIENT_ID',
+    'OAUTH_CLIENT_SECRET',
+    'OAUTH_REFRESH_TOKEN',
+  ]);
+  assert.equal(multiUse.project, 'OAuthApp');
+});

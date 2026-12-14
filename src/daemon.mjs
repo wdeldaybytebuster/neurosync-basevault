@@ -7,7 +7,12 @@ import { fileURLToPath } from 'node:url';
 import { constantTimeEqual, generateStepUpToken, randomToken } from './crypto.mjs';
 import { atomicWrite } from './fsutil.mjs';
 import { GitError, gitClone } from './git.mjs';
-import { OutboundError, performSecretRequest, validateOutboundUrl } from './outbound.mjs';
+import {
+  OutboundError,
+  performSecretRequest,
+  prepareSecretRequestSpec,
+  validateOutboundUrl,
+} from './outbound.mjs';
 import {
   auditPath,
   defaultDataDir,
@@ -189,7 +194,7 @@ function codedError(status, message, code) {
 function mapError(error) {
   if (error instanceof HttpError) return error;
   if (error instanceof OutboundError) {
-    return new HttpError(400, error.message);
+    return codedError(400, error.message, error.code || 'OUTBOUND');
   }
   if (error instanceof VaultError) {
     switch (error.code) {
@@ -206,12 +211,14 @@ function mapError(error) {
       case 'PROJECT_NOT_ALLOWED':
         return codedError(403, error.message, 'PROJECT_NOT_ALLOWED');
       case 'DESTINATION_NOT_ALLOWED':
-        return new HttpError(403, error.message);
+        return codedError(403, error.message, 'DESTINATION_NOT_ALLOWED');
       case 'NOT_FOUND':
         return new HttpError(404, error.message);
       case 'CONFLICT':
       case 'VAULT_EXISTS':
         return new HttpError(409, error.message);
+      case 'ROTATION_IN_PROGRESS':
+        return new HttpError(409, error.message, { 'Retry-After': '1' }, { code: 'ROTATION_IN_PROGRESS' });
       case 'SECONDARY_SLOT_REQUIRED':
         return new HttpError(409, error.message, {}, {
           code: 'SECONDARY_SLOT_REQUIRED',
@@ -265,19 +272,51 @@ function processAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   try {
     process.kill(pid, 0);
-    return true;
   } catch (error) {
     return error.code === 'EPERM';
+  }
+  if (process.platform === 'linux') {
+    try {
+      const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+      const closeParen = stat.lastIndexOf(')');
+      if (closeParen !== -1) {
+        const state = stat.slice(closeParen + 2).trim().split(/\s+/)[0];
+        if (state === 'Z' || state === 'X' || state === 'x') return false;
+      }
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
+function readProcStartTime(pid) {
+  if (process.platform !== 'linux' || !Number.isInteger(pid) || pid <= 0) return null;
+  try {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const closeParen = stat.lastIndexOf(')');
+    if (closeParen === -1) return null;
+    const fields = stat.slice(closeParen + 2).trim().split(/\s+/);
+    // Field 22 in /proc/<pid>/stat is starttime; index 19 after comm + space.
+    return fields[19] || null;
+  } catch {
+    return null;
   }
 }
 
 async function acquireDaemonLock(file) {
+  const procStartTime = readProcStartTime(process.pid);
   for (let attempt = 0; attempt < 3; attempt += 1) {
     try {
       const handle = await fsp.open(file, 'wx', 0o600);
       try {
         await handle.writeFile(
-          JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }),
+          JSON.stringify({
+            pid: process.pid,
+            startedAt: new Date().toISOString(),
+            kind: 'daemon',
+            ...(procStartTime ? { procStartTime } : {}),
+          }),
           'utf8',
         );
       } finally {
@@ -292,7 +331,17 @@ async function acquireDaemonLock(file) {
       } catch {
         // A malformed lock is treated as stale.
       }
-      if (existing && processAlive(Number(existing.pid))) {
+      const existingPid = Number(existing?.pid);
+      const startTimeMatches =
+        !existing?.procStartTime ||
+        readProcStartTime(existingPid) === null ||
+        readProcStartTime(existingPid) === String(existing.procStartTime);
+      if (existing && processAlive(existingPid) && startTimeMatches) {
+        if (existing.kind === 'restore') {
+          const restoreRunning = new Error('Vault restore is in progress.');
+          restoreRunning.code = 'RESTORE_IN_PROGRESS';
+          throw restoreRunning;
+        }
         const alreadyRunning = new Error('DAEMON_ALREADY_RUNNING');
         alreadyRunning.code = 'DAEMON_ALREADY_RUNNING';
         throw alreadyRunning;
@@ -399,6 +448,8 @@ export async function startDaemon({
   const unlockFailures = [];
   const inFlight = new Set();
   let unlockBusy = false;
+  let rotationBusy = false;
+  let daemonLockGeneration = 0;
   let locking = false;
   let lockReason = null;
   let lockDeadlineAt = 0;
@@ -478,12 +529,19 @@ export async function startDaemon({
     return entry;
   }
 
-  function clearAllStepUpTokens() {
-    for (const session of sessions.values()) session.revealTokens.clear();
+  function clearAllStepUpTokens({ clearStepUp = false } = {}) {
+    for (const session of sessions.values()) {
+      session.revealTokens.clear();
+      if (clearStepUp) {
+        session.stepUpAt = null;
+        session.lockGeneration += 1;
+      }
+    }
   }
 
   function finishLock(reason) {
-    clearAllStepUpTokens();
+    daemonLockGeneration += 1;
+    clearAllStepUpTokens({ clearStepUp: true });
     const wasUnlocked = Boolean(vault?.isUnlocked);
     vault?.lock();
     locking = false;
@@ -497,9 +555,13 @@ export async function startDaemon({
    * bounded LOCKING drain; the operation completes and then the key is wiped.
    */
   function requestLock(reason) {
-    // A lock request invalidates every outstanding reveal token immediately,
-    // even if the key wipe itself is deferred behind an in-flight call.
-    clearAllStepUpTokens();
+    // Always advance the lock generation (even if already locked or draining)
+    // so any concurrent unlock or step-up in flight fails closed.
+    daemonLockGeneration += 1;
+    vault?.bumpLockGeneration();
+    // A lock request invalidates every outstanding reveal token and UI step-up
+    // immediately, even if the key wipe itself is deferred behind an in-flight call.
+    clearAllStepUpTokens({ clearStepUp: true });
     if (!vault?.isUnlocked) {
       locking = false;
       return { ok: true, locked: true, deferred: false };
@@ -552,6 +614,7 @@ export async function startDaemon({
         createdAt: now,
         lastSeen: now,
         stepUpAt: null,
+        lockGeneration: 0,
         revealTokens: new Map(),
         failures: [],
       };
@@ -689,6 +752,9 @@ export async function startDaemon({
       throw new HttpError(400, 'Credential is too long.');
     }
 
+    const startDaemonLockGen = daemonLockGeneration;
+    const startVaultLockGen = vault.lockGeneration;
+    const startSessionLockGen = session.lockGeneration;
     unlockBusy = true;
     try {
       if (mode === 'unlock') {
@@ -702,6 +768,18 @@ export async function startDaemon({
           throw codedError(401, 'Vault is locked. Unlock it to continue.', 'LOCKED');
         }
         await vault.verifyCredential({ method, credential });
+      }
+      if (
+        daemonLockGeneration !== startDaemonLockGen ||
+        vault.lockGeneration !== startVaultLockGen ||
+        session.lockGeneration !== startSessionLockGen ||
+        locking ||
+        !vault.isUnlocked
+      ) {
+        if (mode === 'unlock' && daemonLockGeneration !== startDaemonLockGen && vault.isUnlocked) {
+          vault.lock();
+        }
+        throw codedError(401, 'Vault is locked. Unlock it to continue.', 'LOCKED');
       }
       session.stepUpAt = Date.now();
       session.failures.length = 0;
@@ -823,11 +901,21 @@ export async function startDaemon({
       if (purpose !== 'manage' && purpose !== 'reveal') {
         throw new HttpError(400, 'purpose must be "manage" or "reveal".');
       }
+      const startDaemonLockGen = daemonLockGeneration;
+      const startSessionLockGen = session.lockGeneration;
       await authenticate(session, {
         method: body.method,
         credential: body.credential,
         mode: 'verify',
       });
+      if (
+        daemonLockGeneration !== startDaemonLockGen ||
+        session.lockGeneration !== startSessionLockGen ||
+        locking ||
+        !vault?.isUnlocked
+      ) {
+        throw codedError(401, 'Vault is locked. Unlock it to continue.', 'LOCKED');
+      }
       const issued = issueStepUpToken(session, purpose);
       const expiresAt = new Date(issued.expiresAt).toISOString();
       audit('ui_step_up', { method: body.method, purpose });
@@ -850,6 +938,7 @@ export async function startDaemon({
       if (req.method !== 'POST') throw new HttpError(405, 'Method not allowed.');
       const session = requireSession(req);
       requireCsrf(req, session);
+      session.lockGeneration += 1;
       session.stepUpAt = null;
       session.revealTokens.clear();
       audit('ui_session_lock');
@@ -963,23 +1052,36 @@ export async function startDaemon({
     const body = await readJson(req);
 
     if (pathname === '/api/rotate') {
+      if (rotationBusy) {
+        throw new HttpError(
+          409,
+          'A credential rotation is already in progress. Wait and try again.',
+          { 'Retry-After': '1' },
+          { code: 'ROTATION_IN_PROGRESS' },
+        );
+      }
       const rotateMasterKey = body.rotateMasterKey ?? false;
-      return withInFlight(async () => {
-        const result = await vault.rotateCredential({
-          current: body.current,
-          next: body.next,
-          rotateMasterKey,
-          secondary: body.secondary,
+      rotationBusy = true;
+      try {
+        return await withInFlight(async () => {
+          const result = await vault.rotateCredential({
+            current: body.current,
+            next: body.next,
+            rotateMasterKey,
+            secondary: body.secondary,
+          });
+          // Method names and flags only: never credentials, key codes, or tokens.
+          audit('credential_rotate', {
+            from: body.current?.method,
+            to: body.next?.method,
+            rotateMasterKey,
+            ...(result.secondaryDropped ? { secondaryDropped: true } : {}),
+          });
+          return sendJson(res, 200, result);
         });
-        // Method names and flags only: never credentials, key codes, or tokens.
-        audit('credential_rotate', {
-          from: body.current?.method,
-          to: body.next?.method,
-          rotateMasterKey,
-          ...(result.secondaryDropped ? { secondaryDropped: true } : {}),
-        });
-        return sendJson(res, 200, result);
-      });
+      } finally {
+        rotationBusy = false;
+      }
     }
 
     if (pathname === '/api/projects') {
@@ -1131,41 +1233,69 @@ export async function startDaemon({
         );
       }
       const agent = requireAgent(req);
-      vault.assertAgentProject(agent, body.project);
+      const { project: agentProject } = vault.assertAgentProject(agent, body.project);
       return withInFlight(async () => {
         const startedAt = Date.now();
         let target = null;
+        let spec = null;
         let resolved = null;
         let result;
         try {
           target = validateOutboundUrl(body.url);
-          resolved = vault.resolveForUse(body.project, body.name, target.origin);
+          spec = prepareSecretRequestSpec(body);
+          resolved = vault.resolveManyForUse(body.project, spec.uniqueSecretNames, target.origin);
           result = await performSecretRequest({
             url: target.toString(),
             method: body.method,
             headers: body.headers,
             body: body.body,
-            secretHeaderName: body.headerName,
-            secretValue: resolved.value,
-            valuePrefix: body.valuePrefix,
+            bodyTemplate: body.bodyTemplate,
+            bodySecrets: spec.hasBodyTemplate
+              ? spec.bodySecrets.map((entry) => ({
+                  placeholder: entry.placeholder,
+                  value: resolved.values.get(entry.name),
+                  valuePrefix: entry.valuePrefix,
+                }))
+              : undefined,
+            secretHeaderName: spec.hasHeaderSecret ? body.headerName : null,
+            secretValue: spec.hasHeaderSecret ? resolved.values.get(spec.headerSecretName) : null,
+            valuePrefix: spec.hasHeaderSecret ? body.valuePrefix : undefined,
             timeoutMs: body.timeoutMs,
           });
         } catch (error) {
           // A failure anywhere in validation, resolution, or the request is
-          // audited with metadata only. Never include the secret or body.
+          // audited with metadata only. Never include any secret or body.
+          const fallbackNames = [];
+          if (typeof body.name === 'string' && body.name) fallbackNames.push(body.name);
+          if (Array.isArray(body.secrets)) {
+            for (const item of body.secrets.slice(0, 16)) {
+              if (typeof item?.name === 'string' && item.name && !fallbackNames.includes(item.name)) {
+                fallbackNames.push(item.name);
+              }
+            }
+          }
+          const auditNames = spec?.uniqueSecretNames ?? fallbackNames;
           audit('mcp_use_failed', {
-            project: resolved?.project?.name ?? null,
-            name: resolved?.name ?? (typeof body.name === 'string' ? body.name : null),
+            project: resolved?.project?.name ?? agentProject?.name ?? null,
+            name: auditNames[0] ?? null,
+            ...(spec?.hasBodyTemplate || auditNames.length > 1
+              ? { secretNames: auditNames, secretCount: auditNames.length }
+              : {}),
             origin: target?.origin ?? null,
             durationMs: Date.now() - startedAt,
             agent: agent.name,
             code: typeof error?.code === 'string' ? error.code : 'REQUEST_FAILED',
           });
           throw error;
+        } finally {
+          resolved?.values?.clear();
         }
         audit('mcp_use', {
           project: resolved.project?.name ?? null,
-          name: resolved.name,
+          name: spec.uniqueSecretNames[0] ?? null,
+          ...(spec.hasBodyTemplate || spec.uniqueSecretNames.length > 1
+            ? { secretNames: spec.uniqueSecretNames, secretCount: spec.uniqueSecretNames.length }
+            : {}),
           origin: target.origin,
           status: result.status,
           durationMs: Date.now() - startedAt,
@@ -1300,6 +1430,7 @@ export async function startDaemon({
   actualPort = server.address().port;
   baseOrigin = `http://127.0.0.1:${actualPort}`;
 
+  const procStartTime = readProcStartTime(process.pid);
   const discovery = {
     service: 'secrets-vault',
     pid: process.pid,
@@ -1307,6 +1438,7 @@ export async function startDaemon({
     token: mcpToken,
     startedAt: new Date().toISOString(),
     vaultPath: vaultFile,
+    ...(procStartTime ? { procStartTime } : {}),
   };
   await writeDiscovery(discoveryFile, discovery);
   audit('daemon_start', { port: actualPort });

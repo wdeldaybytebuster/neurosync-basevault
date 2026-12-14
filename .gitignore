@@ -20,3 +20,11 @@ daemon.lock
 .agents/
 .DS_Store
 .gitnexus/
+
+# Project-scope MCP harness configs (may contain agent tokens)
+.mcp.json
+.cursor/
+.codex/
+.qwen/
+.zed/
+opencode.json

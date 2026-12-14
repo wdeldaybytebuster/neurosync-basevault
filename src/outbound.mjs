@@ -15,16 +15,22 @@ const FORBIDDEN_HEADERS = new Set([
   'proxy-connection',
 ]);
 const HEADER_NAME_PATTERN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+const PLACEHOLDER_PATTERN = /^\{\{([A-Za-z0-9_.-]{1,64})\}\}$/;
+const SUPPORTED_TEMPLATE_MEDIA_TYPES = new Set([
+  'application/x-www-form-urlencoded',
+  'application/json',
+]);
 const USER_AGENT = 'neurosync-basevault/3.1.0';
 const MAX_REQUEST_BODY_BYTES = 64 * 1024;
 const MAX_RESPONSE_BYTES = 64 * 1024;
+export const MAX_REQUEST_SECRETS = 16;
 const DEFAULT_TIMEOUT_MS = 15000;
 
 export class OutboundError extends Error {
-  constructor(message) {
+  constructor(message, code = 'OUTBOUND') {
     super(message);
     this.name = 'OutboundError';
-    this.code = 'OUTBOUND';
+    this.code = code;
   }
 }
 
@@ -262,21 +268,457 @@ export function validateOutboundUrl(raw) {
   return url;
 }
 
-function redact(text, secret) {
-  if (!secret) return text;
-  return text.split(secret).join('[REDACTED]');
+export function buildRedactionNeedles(secretValues) {
+  const variants = new Set();
+  for (const raw of secretValues) {
+    if (typeof raw !== 'string' || raw.length === 0) continue;
+    variants.add(raw);
+    try {
+      const pct = encodeURIComponent(raw);
+      if (pct) variants.add(pct);
+    } catch {
+      // Ignore unpaired surrogates if any.
+    }
+    try {
+      const form = new URLSearchParams([['v', raw]]).toString().slice(2);
+      if (form) variants.add(form);
+    } catch {
+      // Ignore edge cases.
+    }
+    try {
+      const jsonEscaped = JSON.stringify(raw).slice(1, -1);
+      if (jsonEscaped) variants.add(jsonEscaped);
+    } catch {
+      // Ignore edge cases.
+    }
+  }
+  return Array.from(variants).sort((a, b) => b.length - a.length);
+}
+
+function redactAll(text, needles) {
+  if (!text || needles.length === 0) return text;
+  let result = text;
+  for (const needle of needles) {
+    if (!needle) continue;
+    result = result.split(needle).join('[REDACTED]');
+  }
+  return result;
+}
+
+function validateOutboundHeaders(headers) {
+  const outboundHeaders = {};
+  const seenLower = new Set();
+  let contentTypeHeader = null;
+  if (headers !== undefined && headers !== null) {
+    if (typeof headers !== 'object' || Array.isArray(headers)) {
+      throw new OutboundError('Headers must be an object of string values.');
+    }
+    const entries = Object.entries(headers);
+    if (entries.length > 30) throw new OutboundError('Too many request headers.');
+    for (const [name, value] of entries) {
+      if (!HEADER_NAME_PATTERN.test(name) || FORBIDDEN_HEADERS.has(name.toLowerCase())) {
+        throw new OutboundError(`Header "${name}" is not allowed.`);
+      }
+      const lower = name.toLowerCase();
+      if (seenLower.has(lower)) {
+        throw new OutboundError(
+          `Duplicate header "${name}".`,
+          lower === 'content-type' ? 'INVALID_CONTENT_TYPE' : 'OUTBOUND',
+        );
+      }
+      seenLower.add(lower);
+      if (typeof value !== 'string' || value.length > 8192) {
+        throw new OutboundError(`Header "${name}" must be a string under 8192 characters.`);
+      }
+      if (/[\r\n\0]/.test(value)) {
+        throw new OutboundError(`Header "${name}" cannot contain line breaks or NUL bytes.`);
+      }
+      outboundHeaders[name] = value;
+      if (lower === 'content-type') contentTypeHeader = value;
+    }
+  }
+  return { outboundHeaders, contentTypeHeader };
+}
+
+function parseTemplateContentType(contentTypeHeader) {
+  if (typeof contentTypeHeader !== 'string' || !contentTypeHeader.trim()) {
+    throw new OutboundError(
+      'A Content-Type header is required when using bodyTemplate.',
+      'INVALID_CONTENT_TYPE',
+    );
+  }
+  const parts = contentTypeHeader.split(';');
+  const mediaType = parts[0].trim().toLowerCase();
+  if (!SUPPORTED_TEMPLATE_MEDIA_TYPES.has(mediaType)) {
+    throw new OutboundError(
+      'bodyTemplate requires Content-Type "application/x-www-form-urlencoded" or "application/json".',
+      'UNSUPPORTED_CONTENT_TYPE',
+    );
+  }
+  for (const param of parts.slice(1)) {
+    const trimmed = param.trim();
+    if (!trimmed) continue;
+    const eq = trimmed.indexOf('=');
+    if (eq === -1) continue;
+    const key = trimmed.slice(0, eq).trim().toLowerCase();
+    const val = trimmed.slice(eq + 1).trim().replace(/^"|"$/g, '').toLowerCase();
+    if (key === 'charset' && val !== 'utf-8' && val !== 'utf8') {
+      throw new OutboundError(
+        'Only UTF-8 charset is supported with bodyTemplate.',
+        'UNSUPPORTED_CONTENT_TYPE',
+      );
+    }
+  }
+  return mediaType;
+}
+
+function validateTemplateShape(bodyTemplate, rawSecrets, mediaType) {
+  if (typeof bodyTemplate !== 'string' || bodyTemplate.length === 0) {
+    throw new OutboundError('bodyTemplate must be a non-empty string.', 'MALFORMED_TEMPLATE');
+  }
+  if (bodyTemplate.includes('\0')) {
+    throw new OutboundError('bodyTemplate cannot contain NUL bytes.', 'MALFORMED_TEMPLATE');
+  }
+  if (Buffer.byteLength(bodyTemplate, 'utf8') > MAX_REQUEST_BODY_BYTES) {
+    throw new OutboundError('bodyTemplate is too large (limit 64 KiB).');
+  }
+  if (mediaType === 'application/x-www-form-urlencoded' && /[\r\n]/.test(bodyTemplate)) {
+    throw new OutboundError(
+      'Form bodyTemplate cannot contain line breaks.',
+      'MALFORMED_TEMPLATE',
+    );
+  }
+  if (mediaType === 'application/json') {
+    try {
+      JSON.parse(bodyTemplate);
+    } catch {
+      throw new OutboundError(
+        'JSON bodyTemplate must be valid JSON with every placeholder inside a quoted JSON string.',
+        'INVALID_JSON_TEMPLATE',
+      );
+    }
+  }
+
+  if (!Array.isArray(rawSecrets) || rawSecrets.length === 0) {
+    throw new OutboundError(
+      'bodyTemplate requires a non-empty secrets array.',
+      'INVALID_BODY_SPEC',
+    );
+  }
+  if (rawSecrets.length > MAX_REQUEST_SECRETS) {
+    throw new OutboundError(
+      `At most ${MAX_REQUEST_SECRETS} body secrets are allowed per request.`,
+      'TOO_MANY_SECRETS',
+    );
+  }
+
+  const normalizedSecrets = [];
+  const declaredPlaceholders = new Set();
+  for (const item of rawSecrets) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      throw new OutboundError(
+        'Each entry in secrets must be an object with name and placeholder.',
+        'INVALID_BODY_SPEC',
+      );
+    }
+    if (typeof item.name !== 'string' || item.name.length === 0) {
+      throw new OutboundError(
+        'Each entry in secrets must specify a non-empty secret name.',
+        'INVALID_BODY_SPEC',
+      );
+    }
+    if (typeof item.placeholder !== 'string' || !PLACEHOLDER_PATTERN.test(item.placeholder)) {
+      throw new OutboundError(
+        'Each placeholder must have the form {{name}} using letters, digits, dot, underscore, or hyphen.',
+        'MALFORMED_TEMPLATE',
+      );
+    }
+    if (declaredPlaceholders.has(item.placeholder)) {
+      throw new OutboundError(
+        `Duplicate placeholder "${item.placeholder}" in secrets.`,
+        'MALFORMED_TEMPLATE',
+      );
+    }
+    const prefix = item.valuePrefix === undefined ? '' : item.valuePrefix;
+    if (typeof prefix !== 'string' || prefix.includes('\0') || Buffer.byteLength(prefix, 'utf8') > 1024) {
+      throw new OutboundError(
+        'Each secret valuePrefix must be a string up to 1024 bytes without NUL bytes.',
+        'INVALID_BODY_SPEC',
+      );
+    }
+    declaredPlaceholders.add(item.placeholder);
+    normalizedSecrets.push({
+      name: item.name,
+      placeholder: item.placeholder,
+      valuePrefix: prefix,
+    });
+  }
+
+  // Single-pass placeholder check across the template.
+  const scanPattern = /\{\{([^{}]*)\}\}/g;
+  let cursor = 0;
+  const usedPlaceholders = new Set();
+  let match;
+  while ((match = scanPattern.exec(bodyTemplate)) !== null) {
+    const literal = bodyTemplate.slice(cursor, match.index);
+    if (literal.includes('{{')) {
+      throw new OutboundError(
+        'Malformed placeholder syntax in bodyTemplate.',
+        'MALFORMED_TEMPLATE',
+      );
+    }
+    const token = match[0];
+    if (!declaredPlaceholders.has(token)) {
+      throw new OutboundError(
+        `Unresolved placeholder "${token}" in bodyTemplate.`,
+        'UNRESOLVED_PLACEHOLDER',
+      );
+    }
+    usedPlaceholders.add(token);
+    cursor = scanPattern.lastIndex;
+  }
+  const tail = bodyTemplate.slice(cursor);
+  if (tail.includes('{{')) {
+    throw new OutboundError(
+      'Malformed placeholder syntax in bodyTemplate.',
+      'MALFORMED_TEMPLATE',
+    );
+  }
+  for (const placeholder of declaredPlaceholders) {
+    if (!usedPlaceholders.has(placeholder)) {
+      throw new OutboundError(
+        `Declared placeholder "${placeholder}" was not found in bodyTemplate.`,
+        'UNRESOLVED_PLACEHOLDER',
+      );
+    }
+  }
+
+  return normalizedSecrets;
 }
 
 /**
- * Performs an HTTP(S) request with a decrypted secret injected into one
- * header. The secret is never returned in the result; matching text in the
- * response body is redacted as a best-effort guard against echo endpoints.
+ * Validates all outbound HTTP shape rules (method, headers, Content-Type,
+ * placeholders, JSON template structure, and unique secret count) BEFORE any
+ * secret lookup, decryption, or DNS/network I/O.
+ */
+export function prepareSecretRequestSpec(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    throw new OutboundError('Request specification must be an object.', 'INVALID_BODY_SPEC');
+  }
+
+  const hasHeaderSecret = input.name !== undefined && input.name !== null && input.name !== '';
+  if (input.name !== undefined && input.name !== null && typeof input.name !== 'string') {
+    throw new OutboundError('Secret name must be a string.', 'INVALID_BODY_SPEC');
+  }
+
+  const hasBodyTemplate = input.bodyTemplate !== undefined && input.bodyTemplate !== null;
+  const hasRawBody = input.body !== undefined && input.body !== null;
+  const hasBodySecrets = input.secrets !== undefined && input.secrets !== null;
+
+  if (!hasHeaderSecret && !hasBodyTemplate) {
+    throw new OutboundError(
+      'Provide either a secret name (header mode) or bodyTemplate + secrets (body mode).',
+      'INVALID_BODY_SPEC',
+    );
+  }
+  if (!hasHeaderSecret && (input.headerName !== undefined || input.valuePrefix !== undefined)) {
+    throw new OutboundError(
+      'headerName and valuePrefix require a header secret name.',
+      'INVALID_BODY_SPEC',
+    );
+  }
+  if (hasBodyTemplate && hasRawBody) {
+    throw new OutboundError('Cannot provide both body and bodyTemplate.', 'INVALID_BODY_SPEC');
+  }
+  if (!hasBodyTemplate && hasBodySecrets) {
+    throw new OutboundError('secrets array requires bodyTemplate.', 'INVALID_BODY_SPEC');
+  }
+
+  const verb = String(input.method || 'GET').toUpperCase();
+  if (!ALLOWED_METHODS.has(verb)) {
+    throw new OutboundError('Unsupported HTTP method.');
+  }
+
+  const { contentTypeHeader } = validateOutboundHeaders(input.headers);
+
+  let headerSecretName = null;
+  if (hasHeaderSecret) {
+    const targetHeader = input.headerName === undefined ? 'Authorization' : input.headerName;
+    if (typeof targetHeader !== 'string' || !targetHeader || !HEADER_NAME_PATTERN.test(targetHeader)) {
+      throw new OutboundError('Invalid secret header name.');
+    }
+    if (FORBIDDEN_HEADERS.has(targetHeader.toLowerCase())) {
+      throw new OutboundError('That header cannot carry the secret.');
+    }
+    if (
+      input.valuePrefix !== undefined &&
+      (typeof input.valuePrefix !== 'string' ||
+        /[\r\n\0]/.test(input.valuePrefix) ||
+        Buffer.byteLength(input.valuePrefix, 'utf8') > 1024)
+    ) {
+      throw new OutboundError('Invalid header valuePrefix.');
+    }
+    headerSecretName = input.name;
+  }
+
+  if (hasRawBody) {
+    if (verb === 'GET' || verb === 'HEAD') {
+      throw new OutboundError('GET and HEAD requests cannot include a body.');
+    }
+    if (typeof input.body !== 'string') {
+      throw new OutboundError('Request body must be a string.');
+    }
+    if (Buffer.byteLength(input.body, 'utf8') > MAX_REQUEST_BODY_BYTES) {
+      throw new OutboundError('Request body is too large (limit 64 KiB).');
+    }
+  }
+
+  let mediaType = null;
+  let bodySecrets = [];
+  if (hasBodyTemplate) {
+    if (verb === 'GET' || verb === 'HEAD') {
+      throw new OutboundError(
+        'GET and HEAD requests cannot include a bodyTemplate.',
+        'INVALID_BODY_SPEC',
+      );
+    }
+    mediaType = parseTemplateContentType(contentTypeHeader);
+    bodySecrets = validateTemplateShape(input.bodyTemplate, input.secrets, mediaType);
+  }
+
+  const uniqueSecretNames = [];
+  const seenNames = new Set();
+  if (hasHeaderSecret) {
+    seenNames.add(headerSecretName);
+    uniqueSecretNames.push(headerSecretName);
+  }
+  for (const entry of bodySecrets) {
+    if (!seenNames.has(entry.name)) {
+      seenNames.add(entry.name);
+      uniqueSecretNames.push(entry.name);
+    }
+  }
+  if (uniqueSecretNames.length > MAX_REQUEST_SECRETS) {
+    throw new OutboundError(
+      `At most ${MAX_REQUEST_SECRETS} unique secrets are allowed per request.`,
+      'TOO_MANY_SECRETS',
+    );
+  }
+
+  return {
+    hasHeaderSecret,
+    headerSecretName,
+    hasBodyTemplate,
+    mediaType,
+    bodySecrets,
+    uniqueSecretNames,
+  };
+}
+
+/**
+ * Single-pass template substitution with strict Content-Type encoding.
+ * Substituted values are never re-scanned, preventing double expansion.
+ */
+export function renderBodyTemplate({ bodyTemplate, bodySecrets, mediaType }) {
+  if (!SUPPORTED_TEMPLATE_MEDIA_TYPES.has(mediaType)) {
+    throw new OutboundError(
+      'bodyTemplate requires Content-Type "application/x-www-form-urlencoded" or "application/json".',
+      'UNSUPPORTED_CONTENT_TYPE',
+    );
+  }
+  const normalizedMeta = validateTemplateShape(
+    bodyTemplate,
+    Array.isArray(bodySecrets)
+      ? bodySecrets.map((entry, index) => ({
+          name: typeof entry?.name === 'string' && entry.name ? entry.name : `slot_${index}`,
+          placeholder: entry?.placeholder,
+          valuePrefix: entry?.valuePrefix,
+        }))
+      : bodySecrets,
+    mediaType,
+  );
+
+  const placeholderMap = new Map();
+  for (let index = 0; index < normalizedMeta.length; index += 1) {
+    const entry = bodySecrets[index];
+    if (typeof entry.value !== 'string') {
+      throw new OutboundError(
+        `Missing secret value for placeholder "${normalizedMeta[index].placeholder}".`,
+        'UNRESOLVED_PLACEHOLDER',
+      );
+    }
+    placeholderMap.set(normalizedMeta[index].placeholder, {
+      value: entry.value,
+      valuePrefix: normalizedMeta[index].valuePrefix,
+    });
+  }
+
+  const scanPattern = /\{\{([^{}]*)\}\}/g;
+  const parts = [];
+  let cursor = 0;
+  let match;
+  while ((match = scanPattern.exec(bodyTemplate)) !== null) {
+    const literal = bodyTemplate.slice(cursor, match.index);
+    if (literal.includes('{{')) {
+      throw new OutboundError(
+        'Malformed placeholder syntax in bodyTemplate.',
+        'MALFORMED_TEMPLATE',
+      );
+    }
+    parts.push(literal);
+    const entry = placeholderMap.get(match[0]);
+    if (!entry) {
+      throw new OutboundError(
+        `Unresolved placeholder "${match[0]}" in bodyTemplate.`,
+        'UNRESOLVED_PLACEHOLDER',
+      );
+    }
+    const rawValue = `${entry.valuePrefix ?? ''}${entry.value}`;
+    const encoded =
+      mediaType === 'application/x-www-form-urlencoded'
+        ? encodeURIComponent(rawValue)
+        : JSON.stringify(rawValue).slice(1, -1);
+    parts.push(encoded);
+    cursor = scanPattern.lastIndex;
+  }
+  const tail = bodyTemplate.slice(cursor);
+  if (tail.includes('{{')) {
+    throw new OutboundError(
+      'Malformed placeholder syntax in bodyTemplate.',
+      'MALFORMED_TEMPLATE',
+    );
+  }
+  parts.push(tail);
+
+  const rendered = parts.join('');
+  if (Buffer.byteLength(rendered, 'utf8') > MAX_REQUEST_BODY_BYTES) {
+    throw new OutboundError('Rendered request body is too large (limit 64 KiB).');
+  }
+  if (mediaType === 'application/json') {
+    try {
+      JSON.parse(rendered);
+    } catch {
+      throw new OutboundError(
+        'Rendered JSON body is invalid.',
+        'INVALID_JSON_TEMPLATE',
+      );
+    }
+  }
+  return rendered;
+}
+
+/**
+ * Performs an HTTP(S) request with decrypted secret(s) injected into a header
+ * and/or a validated bodyTemplate. No secret is returned; raw and encoded
+ * variants matching any injected secret are redacted in the response.
  */
 export async function performSecretRequest({
   url,
   method = 'GET',
   headers = {},
   body,
+  bodyTemplate,
+  bodySecrets,
   secretHeaderName = 'Authorization',
   secretValue,
   valuePrefix = 'Bearer ',
@@ -289,33 +731,34 @@ export async function performSecretRequest({
   if (!ALLOWED_METHODS.has(verb)) {
     throw new OutboundError('Unsupported HTTP method.');
   }
-  if (!secretHeaderName || !HEADER_NAME_PATTERN.test(secretHeaderName)) {
-    throw new OutboundError('Invalid secret header name.');
+
+  const hasHeaderSecret = secretValue !== undefined && secretValue !== null;
+  const hasBodyTemplate = bodyTemplate !== undefined && bodyTemplate !== null;
+  const hasRawBody = body !== undefined && body !== null;
+
+  if (!hasHeaderSecret && !hasBodyTemplate) {
+    throw new OutboundError(
+      'Provide either secretValue or bodyTemplate + bodySecrets.',
+      'INVALID_BODY_SPEC',
+    );
   }
-  if (FORBIDDEN_HEADERS.has(secretHeaderName.toLowerCase())) {
-    throw new OutboundError('That header cannot carry the secret.');
+  if (hasBodyTemplate && hasRawBody) {
+    throw new OutboundError('Cannot provide both body and bodyTemplate.', 'INVALID_BODY_SPEC');
   }
 
-  const outboundHeaders = {};
-  if (headers !== undefined && headers !== null) {
-    if (typeof headers !== 'object' || Array.isArray(headers)) {
-      throw new OutboundError('Headers must be an object of string values.');
+  if (hasHeaderSecret) {
+    if (typeof secretValue !== 'string') {
+      throw new OutboundError('Header secret value must be a string.');
     }
-    const entries = Object.entries(headers);
-    if (entries.length > 30) throw new OutboundError('Too many request headers.');
-    for (const [name, value] of entries) {
-      if (!HEADER_NAME_PATTERN.test(name) || FORBIDDEN_HEADERS.has(name.toLowerCase())) {
-        throw new OutboundError(`Header "${name}" is not allowed.`);
-      }
-      if (typeof value !== 'string' || value.length > 8192) {
-        throw new OutboundError(`Header "${name}" must be a string under 8192 characters.`);
-      }
-      if (/[\r\n\0]/.test(value)) {
-        throw new OutboundError(`Header "${name}" cannot contain line breaks or NUL bytes.`);
-      }
-      outboundHeaders[name] = value;
+    if (!secretHeaderName || typeof secretHeaderName !== 'string' || !HEADER_NAME_PATTERN.test(secretHeaderName)) {
+      throw new OutboundError('Invalid secret header name.');
+    }
+    if (FORBIDDEN_HEADERS.has(secretHeaderName.toLowerCase())) {
+      throw new OutboundError('That header cannot carry the secret.');
     }
   }
+
+  const { outboundHeaders, contentTypeHeader } = validateOutboundHeaders(headers);
 
   // Node's http.request sends no User-Agent, and some APIs (GitHub among them)
   // reject such requests outright. A caller-supplied value still wins.
@@ -325,118 +768,159 @@ export async function performSecretRequest({
   if (!hasUserAgent) outboundHeaders['User-Agent'] = USER_AGENT;
 
   let payload = null;
-  if (body !== undefined && body !== null) {
+  if (hasBodyTemplate) {
+    if (verb === 'GET' || verb === 'HEAD') {
+      throw new OutboundError(
+        'GET and HEAD requests cannot include a bodyTemplate.',
+        'INVALID_BODY_SPEC',
+      );
+    }
+    const mediaType = parseTemplateContentType(contentTypeHeader);
+    const rendered = renderBodyTemplate({ bodyTemplate, bodySecrets, mediaType });
+    payload = Buffer.from(rendered, 'utf8');
+    if (payload.length > MAX_REQUEST_BODY_BYTES) {
+      payload.fill(0);
+      throw new OutboundError('Request body is too large (limit 64 KiB).');
+    }
+    outboundHeaders['Content-Length'] = String(payload.length);
+  } else if (hasRawBody) {
     if (verb === 'GET' || verb === 'HEAD') {
       throw new OutboundError('GET and HEAD requests cannot include a body.');
     }
     if (typeof body !== 'string') throw new OutboundError('Request body must be a string.');
     payload = Buffer.from(body, 'utf8');
     if (payload.length > MAX_REQUEST_BODY_BYTES) {
+      payload.fill(0);
       throw new OutboundError('Request body is too large (limit 64 KiB).');
     }
     outboundHeaders['Content-Length'] = String(payload.length);
   }
 
-  // Set last so caller-provided headers cannot override the injected secret.
-  const injectedValue = `${valuePrefix ?? ''}${secretValue}`;
-  if (/[\r\n\0]/.test(injectedValue)) {
-    throw new OutboundError('The secret cannot be used in an HTTP header (line break or NUL byte).');
-  }
-  if (Buffer.byteLength(injectedValue, 'utf8') > 8192) {
-    throw new OutboundError('The secret is too large to place in an HTTP header.');
-  }
-  outboundHeaders[secretHeaderName] = injectedValue;
-
-  // Resolve once and pin the answer: the transport must never perform its own
-  // DNS lookup, which is what a rebinding attack would exploit.
-  const host = stripBrackets(target.hostname);
-  const allowLoopback = isLiteralLoopback(host);
-  const vetted = await resolveVettedAddress(host, { allowLoopback });
-  const pinnedLookup = createPinnedLookup(vetted.address, vetted.family);
-
-  const limit = Math.max(1, Number(maxResponseBytes) || MAX_RESPONSE_BYTES);
-
-  return await new Promise((resolve, reject) => {
-    const transport = target.protocol === 'https:' ? https : http;
-    let settled = false;
-    const finish = (fn, value) => {
-      if (settled) return;
-      settled = true;
-      fn(value);
-    };
-
-    const requestOptions = {
-      method: verb,
-      headers: outboundHeaders,
-      timeout: Math.min(Math.max(Number(timeoutMs) || DEFAULT_TIMEOUT_MS, 1000), 60000),
-      lookup: pinnedLookup,
-    };
-    if (autoSelectFamily === true || autoSelectFamily === false) {
-      requestOptions.autoSelectFamily = autoSelectFamily;
-    }
-    // TLS SNI belongs to the original hostname, never the pinned IP.
-    if (target.protocol === 'https:' && net.isIP(host) === 0) {
-      requestOptions.servername = host;
+  try {
+    // Set last so caller-provided headers cannot override the injected secret.
+    if (hasHeaderSecret) {
+      const injectedValue = `${valuePrefix ?? ''}${secretValue}`;
+      if (/[\r\n\0]/.test(injectedValue)) {
+        throw new OutboundError('The secret cannot be used in an HTTP header (line break or NUL byte).');
+      }
+      if (Buffer.byteLength(injectedValue, 'utf8') > 8192) {
+        throw new OutboundError('The secret is too large to place in an HTTP header.');
+      }
+      const lowerSecretHeader = secretHeaderName.toLowerCase();
+      for (const existingKey of Object.keys(outboundHeaders)) {
+        if (existingKey.toLowerCase() === lowerSecretHeader) {
+          delete outboundHeaders[existingKey];
+        }
+      }
+      outboundHeaders[secretHeaderName] = injectedValue;
     }
 
-    let request;
-    try {
-      request = transport.request(
-        target,
-        requestOptions,
-        (response) => {
-          const chunks = [];
-          let total = 0;
-          let truncated = false;
-          const build = () => ({
-            status: response.statusCode ?? 0,
-            statusText: redact(response.statusMessage ?? '', secretValue),
-            contentType: redact(response.headers['content-type'] ?? '', secretValue) || null,
-            body: redact(Buffer.concat(chunks).subarray(0, limit).toString('utf8'), secretValue),
-            truncated,
-          });
-
-          response.on('data', (chunk) => {
-            if (truncated) return;
-            if (total + chunk.length <= limit) {
-              chunks.push(chunk);
-              total += chunk.length;
-              return;
-            }
-            const keep = Math.max(0, limit - total);
-            if (keep > 0) chunks.push(chunk.subarray(0, keep));
-            total += keep;
-            truncated = true;
-            // Stop the transfer instead of draining an unbounded stream.
-            response.destroy();
-            finish(resolve, build());
-          });
-          response.on('end', () => finish(resolve, build()));
-          response.on('error', () => {
-            if (truncated) return;
-            finish(reject, new OutboundError('The response could not be read.'));
-          });
-        },
-      );
-    } catch {
-      finish(reject, new OutboundError('The request could not be created.'));
-      return;
+    const secretValues = [];
+    if (hasHeaderSecret) secretValues.push(secretValue);
+    if (hasBodyTemplate && Array.isArray(bodySecrets)) {
+      for (const entry of bodySecrets) {
+        if (typeof entry?.value === 'string') secretValues.push(entry.value);
+      }
     }
+    const needles = buildRedactionNeedles(secretValues);
 
-    request.on('timeout', () => {
-      request.destroy(new Error('timeout'));
+    // Resolve once and pin the answer: the transport must never perform its own
+    // DNS lookup, which is what a rebinding attack would exploit.
+    const host = stripBrackets(target.hostname);
+    const allowLoopback = isLiteralLoopback(host);
+    const vetted = await resolveVettedAddress(host, { allowLoopback });
+    const pinnedLookup = createPinnedLookup(vetted.address, vetted.family);
+
+    const limit = Math.max(1, Number(maxResponseBytes) || MAX_RESPONSE_BYTES);
+
+    return await new Promise((resolve, reject) => {
+      const transport = target.protocol === 'https:' ? https : http;
+      let settled = false;
+      const finish = (fn, value) => {
+        if (settled) return;
+        settled = true;
+        if (payload) payload.fill(0);
+        needles.length = 0;
+        if (hasHeaderSecret) delete outboundHeaders[secretHeaderName];
+        fn(value);
+      };
+
+      const requestOptions = {
+        method: verb,
+        headers: outboundHeaders,
+        timeout: Math.min(Math.max(Number(timeoutMs) || DEFAULT_TIMEOUT_MS, 1000), 60000),
+        lookup: pinnedLookup,
+      };
+      if (autoSelectFamily === true || autoSelectFamily === false) {
+        requestOptions.autoSelectFamily = autoSelectFamily;
+      }
+      // TLS SNI belongs to the original hostname, never the pinned IP.
+      if (target.protocol === 'https:' && net.isIP(host) === 0) {
+        requestOptions.servername = host;
+      }
+
+      let request;
+      try {
+        request = transport.request(
+          target,
+          requestOptions,
+          (response) => {
+            const chunks = [];
+            let total = 0;
+            let truncated = false;
+            const build = () => ({
+              status: response.statusCode ?? 0,
+              statusText: redactAll(response.statusMessage ?? '', needles),
+              contentType: redactAll(response.headers['content-type'] ?? '', needles) || null,
+              body: redactAll(Buffer.concat(chunks).subarray(0, limit).toString('utf8'), needles),
+              truncated,
+            });
+
+            response.on('data', (chunk) => {
+              if (truncated) return;
+              if (total + chunk.length <= limit) {
+                chunks.push(chunk);
+                total += chunk.length;
+                return;
+              }
+              const keep = Math.max(0, limit - total);
+              if (keep > 0) chunks.push(chunk.subarray(0, keep));
+              total += keep;
+              truncated = true;
+              // Stop the transfer instead of draining an unbounded stream.
+              response.destroy();
+              finish(resolve, build());
+            });
+            response.on('end', () => finish(resolve, build()));
+            response.on('error', () => {
+              if (truncated) return;
+              finish(reject, new OutboundError('The response could not be read.'));
+            });
+          },
+        );
+      } catch {
+        finish(reject, new OutboundError('The request could not be created.'));
+        return;
+      }
+
+      request.on('timeout', () => {
+        request.destroy(new Error('timeout'));
+      });
+      request.on('error', (error) => {
+        const reason = error && error.message === 'timeout' ? 'Request timed out.' : 'Request failed.';
+        finish(reject, new OutboundError(reason));
+      });
+
+      try {
+        if (payload) request.write(payload);
+        request.end();
+      } catch {
+        request.destroy();
+        finish(reject, new OutboundError('The request could not be sent.'));
+      }
     });
-    request.on('error', (error) => {
-      const reason = error && error.message === 'timeout' ? 'Request timed out.' : 'Request failed.';
-      finish(reject, new OutboundError(reason));
-    });
-
-    try {
-      if (payload) request.write(payload);
-      request.end();
-    } catch {
-      request.destroy();
-      finish(reject, new OutboundError('The request could not be sent.'));
-    }
-  });
+  } catch (error) {
+    if (payload) payload.fill(0);
+    throw error;
+  }
 }

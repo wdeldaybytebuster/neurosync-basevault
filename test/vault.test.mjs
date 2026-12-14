@@ -779,3 +779,165 @@ test('a failed rotation leaves the vault file byte-identical', async (t) => {
   assert.equal(await vault.verifyCredential({ method: 'keycode', credential: keyCode }), true);
 });
 
+test('R2: concurrent rotateCredential calls serialize with ROTATION_IN_PROGRESS and detect master-key drift', async (t) => {
+  const oldPassphrase = 'concurrent rotate old passphrase';
+  const newPassphraseA = 'concurrent rotate new passphrase A';
+  const newPassphraseB = 'concurrent rotate new passphrase B';
+  const { vault, file } = await makeVault(t, { passphrase: oldPassphrase, keyCode: false });
+
+  await vault.createSecret({
+    name: 'SERIAL_ROTATE_SECRET',
+    value: 'serial-rotate-value',
+    projectId: null,
+    allowedOrigins: ['https://api.example.test'],
+  });
+
+  const first = vault.rotateCredential({
+    current: { method: 'passphrase', credential: oldPassphrase },
+    next: { method: 'passphrase', passphrase: newPassphraseA },
+    rotateMasterKey: true,
+  });
+
+  await assert.rejects(
+    vault.rotateCredential({
+      current: { method: 'passphrase', credential: oldPassphrase },
+      next: { method: 'passphrase', passphrase: newPassphraseB },
+      rotateMasterKey: true,
+    }),
+    (error) => error.code === 'ROTATION_IN_PROGRESS',
+  );
+
+  const res = await first;
+  assert.equal(res.ok, true);
+
+  // If the master-key generation advances across an await inside rotateCredential,
+  // it must fail cleanly with CONFLICT instead of CORRUPT.
+  const origDerive = vault._masterKeyFor.bind(vault);
+  vault._masterKeyFor = async (...args) => {
+    const key = await origDerive(...args);
+    vault._masterKeyGeneration += 1;
+    return key;
+  };
+  await assert.rejects(
+    vault.rotateCredential({
+      current: { method: 'passphrase', credential: newPassphraseA },
+      next: { method: 'passphrase', passphrase: newPassphraseB },
+      rotateMasterKey: true,
+    }),
+    (error) => error.code === 'CONFLICT',
+  );
+
+  const fresh = await Vault.load(file);
+  await fresh.unlock({ method: 'passphrase', credential: newPassphraseA });
+  assert.equal(
+    fresh.resolveForUse(null, 'SERIAL_ROTATE_SECRET', 'https://api.example.test').value,
+    'serial-rotate-value',
+  );
+  await fresh.flushUsage();
+});
+
+test('R3: lock() racing an in-flight unlock or verifyCredential fails closed via lockGeneration', async (t) => {
+  const passphrase = 'lock generation boundary passphrase';
+  const { vault } = await makeVault(t, { passphrase, keyCode: false });
+
+  // VerifyCredential racing lock():
+  const verifyPromise = vault.verifyCredential({ method: 'passphrase', credential: passphrase });
+  vault.lock();
+  await assert.rejects(verifyPromise, (error) => error.code === 'LOCKED');
+  assert.equal(vault.isUnlocked, false);
+
+  // Unlock racing lock() (including when vault starts already locked!):
+  const genBefore = vault.lockGeneration;
+  const unlockPromise = vault.unlock({ method: 'passphrase', credential: passphrase });
+  vault.lock();
+  assert.ok(vault.lockGeneration > genBefore);
+  await assert.rejects(unlockPromise, (error) => error.code === 'LOCKED');
+  assert.equal(vault.isUnlocked, false);
+});
+
+test('R5 & R12: mutations roll back cleanly on persist failure and deleteSecret removes usage', async (t) => {
+  const { vault, file } = await makeVault(t);
+  const project = await vault.createProject('Existing');
+  const existingSecret = await vault.createSecret({
+    name: 'EXISTING_SECRET',
+    value: 'existing-secret-value',
+    projectId: project.id,
+    allowedOrigins: ['https://api.example.test'],
+  });
+  const collisionGlobal = await vault.createSecret({
+    name: 'COLLISION',
+    value: 'global-collision-value',
+    projectId: null,
+  });
+  const collisionProject = await vault.createSecret({
+    name: 'COLLISION',
+    value: 'project-collision-value',
+    projectId: project.id,
+  });
+  const agent = await vault.createAgent({ name: 'existing-agent', projects: [project.id] });
+  vault.markSecretUsed(existingSecret.id);
+  vault.markAgentUsed(agent.agent.id);
+
+  const beforeFile = await fs.readFile(file);
+  const snapshotData = () => JSON.stringify(vault.data);
+  const originalPersist = vault._persist.bind(vault);
+  vault._persist = async () => {
+    throw new Error('simulated disk full');
+  };
+
+  const snap1 = snapshotData();
+  await assert.rejects(vault.createProject('RolledBackProj'), /simulated disk full/);
+  assert.equal(snapshotData(), snap1);
+
+  await assert.rejects(vault.renameProject(project.id, 'RenamedFail'), /simulated disk full/);
+  assert.equal(snapshotData(), snap1);
+
+  await assert.rejects(
+    vault.createSecret({ name: 'FAIL_SECRET', value: 'x', projectId: project.id }),
+    /simulated disk full/,
+  );
+  assert.equal(snapshotData(), snap1);
+
+  await assert.rejects(
+    vault.updateSecret(existingSecret.id, { name: 'FAIL_RENAME', value: 'new-val' }),
+    /simulated disk full/,
+  );
+  assert.equal(snapshotData(), snap1);
+
+  await assert.rejects(vault.deleteSecret(existingSecret.id), /simulated disk full/);
+  assert.equal(snapshotData(), snap1);
+  assert.ok(vault.usage.secrets[existingSecret.id], 'usage must remain when deleteSecret rolls back');
+
+  await assert.rejects(vault.createAgent({ name: 'fail-agent', projects: [project.id] }), /simulated disk full/);
+  assert.equal(snapshotData(), snap1);
+
+  await assert.rejects(vault.updateAgentProjects(agent.agent.id, []), /simulated disk full/);
+  assert.equal(snapshotData(), snap1);
+
+  await assert.rejects(vault.revokeAgent(agent.agent.id), /simulated disk full/);
+  assert.equal(snapshotData(), snap1);
+
+  await assert.rejects(vault.deleteAgent(agent.agent.id), /simulated disk full/);
+  assert.equal(snapshotData(), snap1);
+  assert.ok(vault.usage.agents[agent.agent.id], 'usage must remain when deleteAgent rolls back');
+
+  await assert.rejects(
+    vault.deleteProject(project.id, { onCollision: 'rename' }),
+    /simulated disk full/,
+  );
+  assert.equal(snapshotData(), snap1);
+  assert.deepEqual(await fs.readFile(file), beforeFile);
+
+  // Restore _persist and verify decrypt/resolve still works and R12 cleans usage.secrets[id].
+  vault._persist = originalPersist;
+  assert.equal(
+    vault.resolveForUse('Existing', 'EXISTING_SECRET', 'https://api.example.test').value,
+    'existing-secret-value',
+  );
+  assert.equal(vault.revealSecretById(collisionGlobal.id).value, 'global-collision-value');
+  assert.equal(vault.revealSecretById(collisionProject.id).value, 'project-collision-value');
+
+  await vault.deleteSecret(existingSecret.id);
+  assert.equal(vault.usage.secrets[existingSecret.id], undefined);
+});
+

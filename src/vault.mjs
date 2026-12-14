@@ -35,6 +35,7 @@ const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const TOKEN_ID_PATTERN = /^[0-9a-f]{16}$/;
 const USAGE_FLUSH_MS = 60 * 1000;
+const MAX_REQUEST_SECRETS = 16;
 
 export class VaultError extends Error {
   constructor(code, message, details = null) {
@@ -442,6 +443,9 @@ export class Vault {
     this.filePath = filePath;
     this.data = data;
     this.masterKey = null;
+    this.lockGeneration = 0;
+    this._masterKeyGeneration = 0;
+    this._rotating = false;
     this._writeChain = Promise.resolve();
     this._usageChain = Promise.resolve();
     this.usage = { version: 1, secrets: {}, agents: {}, updatedAt: null };
@@ -588,6 +592,7 @@ export class Vault {
       const vault = new Vault(filePath, data);
       // The user just supplied the credential; the vault starts unlocked.
       vault.masterKey = masterKey;
+      vault._masterKeyGeneration += 1;
       await vault._writeInitial();
       return { vault, keyCode: generatedKeyCode };
     } catch (error) {
@@ -680,6 +685,8 @@ export class Vault {
     }
     if (method === 'keycode') validateKeyCodeOrThrow(credential);
 
+    const startLockGen = this.lockGeneration;
+    const startKeyGen = this._masterKeyGeneration;
     let kek;
     let candidate;
     try {
@@ -689,12 +696,19 @@ export class Vault {
         method === 'passphrase'
           ? await derivePassphraseKey(credential, salt, kdf)
           : deriveKeyCodeKey(credential, salt);
+      if (this.lockGeneration !== startLockGen || !this.isUnlocked) {
+        throw new VaultError('LOCKED', 'The vault was locked while verifying credentials.');
+      }
+      if (this._masterKeyGeneration !== startKeyGen) {
+        throw new VaultError('BAD_CREDENTIAL', 'Unable to verify that credential.');
+      }
       candidate = unwrapMasterKey(kek, wrapped, wrapAad(this.data.vaultId, method));
       if (!constantTimeEqual(candidate.toString('hex'), this.masterKey.toString('hex'))) {
         throw new Error('mismatch');
       }
       return true;
-    } catch {
+    } catch (error) {
+      if (error instanceof VaultError) throw error;
       throw new VaultError('BAD_CREDENTIAL', 'Unable to verify that credential.');
     } finally {
       wipe(kek);
@@ -750,6 +764,12 @@ export class Vault {
    */
   async rotateCredential({ current, next, rotateMasterKey = false, secondary = null } = {}) {
     this._assertUnlocked();
+    if (this._rotating) {
+      throw new VaultError(
+        'ROTATION_IN_PROGRESS',
+        'A credential rotation is already in progress. Wait and try again.',
+      );
+    }
     const currentMethod = current?.method;
     const nextMethod = next?.method;
     if (currentMethod !== 'passphrase' && currentMethod !== 'keycode') {
@@ -764,19 +784,32 @@ export class Vault {
     const newPassphrase =
       nextMethod === 'passphrase' ? validatePassphrase(next.passphrase) : null;
 
+    this._rotating = true;
+    const startKeyGen = this._masterKeyGeneration;
+    const assertSameMasterKey = () => {
+      this._assertUnlocked();
+      if (this._masterKeyGeneration !== startKeyGen) {
+        throw new VaultError(
+          'CONFLICT',
+          'The vault master key changed while rotating credentials. Retry the operation.',
+        );
+      }
+    };
+
     let oldMasterKey = null;
     let newMasterKey = null;
     let secondaryKek = null;
     let secondaryCandidate = null;
 
     try {
+      assertSameMasterKey();
       oldMasterKey = await this._masterKeyFor(currentMethod, current?.credential);
+      // The scrypt/HKDF await above is a lock/generation boundary: a lock or
+      // concurrent rotation may have changed or wiped the key while it ran.
+      assertSameMasterKey();
       if (!constantTimeEqual(oldMasterKey.toString('hex'), this.masterKey.toString('hex'))) {
         throw new VaultError('BAD_CREDENTIAL', 'Unable to verify that credential.');
       }
-      // The scrypt/HKDF await above is a lock boundary: a forced drain may have
-      // wiped the key while it was running.
-      this._assertUnlocked();
 
       // A secondary slot only survives when the rotated credential keeps the
       // same method; changing methods replaces the current slot.
@@ -821,8 +854,10 @@ export class Vault {
       if (nextMethod === 'passphrase') {
         const salt = generateSalt(16);
         nextKdf.passphrase = passphraseKdfRecord(salt);
+        assertSameMasterKey();
         const kek = await derivePassphraseKey(newPassphrase, salt);
         try {
+          assertSameMasterKey();
           nextWrapped.passphrase = wrapMasterKey(
             kek,
             targetMasterKey,
@@ -861,11 +896,13 @@ export class Vault {
               `The secondary credential must be a ${secondaryMethod}.`,
             );
           }
+          assertSameMasterKey();
           secondaryKek = await this._deriveKek(
             secondaryMethod,
             secondary.credential,
             this.data.kdf[secondaryMethod],
           );
+          assertSameMasterKey();
           try {
             secondaryCandidate = unwrapMasterKey(
               secondaryKek,
@@ -937,10 +974,11 @@ export class Vault {
 
       // Re-check immediately before committing: no await may run between this
       // assertion and the in-memory swap / _persist() call.
-      this._assertUnlocked();
+      assertSameMasterKey();
 
       const previousData = this.data;
       let previousMasterKey = this.masterKey;
+      const previousKeyGen = this._masterKeyGeneration;
       const previousMeta = this._loadedMeta;
       const previousMetaMac = this._loadedMetaMac;
 
@@ -950,13 +988,17 @@ export class Vault {
         wrapped: nextWrapped,
         secrets: nextSecrets,
       };
-      if (rotateMasterKey) this.masterKey = newMasterKey;
+      if (rotateMasterKey) {
+        this.masterKey = newMasterKey;
+        this._masterKeyGeneration += 1;
+      }
 
       try {
         await this._persist();
       } catch (error) {
         this.data = previousData;
         this.masterKey = previousMasterKey;
+        this._masterKeyGeneration = previousKeyGen;
         this._loadedMeta = previousMeta;
         this._loadedMetaMac = previousMetaMac;
         throw error;
@@ -979,6 +1021,7 @@ export class Vault {
         ...(secondaryDropped ? { secondaryDropped: true } : {}),
       };
     } finally {
+      this._rotating = false;
       wipe(oldMasterKey);
       wipe(secondaryKek);
       if (secondaryCandidate) wipe(secondaryCandidate);
@@ -1038,6 +1081,10 @@ export class Vault {
     return info;
   }
 
+  bumpLockGeneration() {
+    this.lockGeneration += 1;
+  }
+
   async unlock({ method, credential }) {
     if (method !== 'passphrase' && method !== 'keycode') {
       throw new VaultError('BAD_CREDENTIAL', 'Unable to unlock the vault.');
@@ -1049,7 +1096,9 @@ export class Vault {
     }
     if (method === 'keycode') validateKeyCodeOrThrow(credential);
 
+    const startLockGen = this.lockGeneration;
     let kek;
+    let unwrappedKey = null;
     try {
       const salt = Buffer.from(kdf.salt, 'base64');
       if (salt.length < 16) throw new Error('bad salt');
@@ -1057,28 +1106,46 @@ export class Vault {
         method === 'passphrase'
           ? await derivePassphraseKey(credential, salt, kdf)
           : deriveKeyCodeKey(credential, salt);
-      const masterKey = unwrapMasterKey(kek, wrapped, wrapAad(this.data.vaultId, method));
-      this.lock();
-      this.masterKey = masterKey;
+      if (this.lockGeneration !== startLockGen) {
+        throw new VaultError('LOCKED', 'The vault was locked while unlocking.');
+      }
+      unwrappedKey = unwrapMasterKey(kek, wrapped, wrapAad(this.data.vaultId, method));
+      if (this.masterKey) {
+        wipe(this.masterKey);
+        this.masterKey = null;
+      }
+      this.masterKey = unwrappedKey;
+      this._masterKeyGeneration += 1;
       this._verifyMetaOrThrow();
       await this._migrateIfNeeded();
+      if (this.lockGeneration !== startLockGen || !this.isUnlocked) {
+        if (this.masterKey) {
+          wipe(this.masterKey);
+          this.masterKey = null;
+          this._masterKeyGeneration += 1;
+        }
+        throw new VaultError('LOCKED', 'The vault was locked while unlocking.');
+      }
       return true;
     } catch (error) {
       if (error instanceof VaultError) {
-        this.lock();
+        if (error.code !== 'LOCKED') this.lock();
         throw error;
       }
       this.lock();
       throw new VaultError('BAD_CREDENTIAL', 'Unable to unlock the vault.');
     } finally {
       wipe(kek);
+      if (unwrappedKey && this.masterKey !== unwrappedKey) wipe(unwrappedKey);
     }
   }
 
   lock() {
+    this.lockGeneration += 1;
     if (this.masterKey) {
       wipe(this.masterKey);
       this.masterKey = null;
+      this._masterKeyGeneration += 1;
     }
     if (this.usage) this._flushUsage().catch(() => {});
   }
@@ -1239,8 +1306,15 @@ export class Vault {
       throw new VaultError('CONFLICT', `Project "${validName}" already exists.`);
     }
     const project = { id: crypto.randomUUID(), name: validName, createdAt: nowIso() };
+    const previousUpdatedAt = this.data.updatedAt;
     this.data.projects.push(project);
-    await this._persist();
+    try {
+      await this._persist();
+    } catch (error) {
+      this.data.projects = this.data.projects.filter((item) => item.id !== project.id);
+      this.data.updatedAt = previousUpdatedAt;
+      throw error;
+    }
     return { id: project.id, name: project.name, createdAt: project.createdAt, secretCount: 0 };
   }
 
@@ -1252,8 +1326,16 @@ export class Vault {
     if (this.data.projects.some((item) => item.name === validName && item.id !== projectId)) {
       throw new VaultError('CONFLICT', `Project "${validName}" already exists.`);
     }
+    const previousName = project.name;
+    const previousUpdatedAt = this.data.updatedAt;
     project.name = validName;
-    await this._persist();
+    try {
+      await this._persist();
+    } catch (error) {
+      project.name = previousName;
+      this.data.updatedAt = previousUpdatedAt;
+      throw error;
+    }
     return { id: project.id, name: project.name, createdAt: project.createdAt };
   }
 
@@ -1343,6 +1425,11 @@ export class Vault {
     });
     const renamed = replacements.filter((item) => item.renamed).length;
 
+    const secretBackups = replacements.map(({ secret }) => ({ secret, backup: { ...secret } }));
+    const previousProjects = this.data.projects;
+    const previousAgents = this.data.agents;
+    const previousUpdatedAt = this.data.updatedAt;
+
     for (const { secret, replacement } of replacements) Object.assign(secret, replacement);
     this.data.projects = this.data.projects.filter((item) => item.id !== projectId);
     // Deleting a project removes its id from every agent record in the same write.
@@ -1352,7 +1439,15 @@ export class Vault {
         ? agent.projects.filter((id) => id !== projectId)
         : [],
     }));
-    await this._persist();
+    try {
+      await this._persist();
+    } catch (error) {
+      for (const { secret, backup } of secretBackups) Object.assign(secret, backup);
+      this.data.projects = previousProjects;
+      this.data.agents = previousAgents;
+      this.data.updatedAt = previousUpdatedAt;
+      throw error;
+    }
     return { movedSecrets: affected.length, renamed };
   }
 
@@ -1375,8 +1470,15 @@ export class Vault {
       updatedAt: nowIso(),
     };
     Object.assign(secret, this._encryptSecret(secret, validValue));
+    const previousUpdatedAt = this.data.updatedAt;
     this.data.secrets.push(secret);
-    await this._persist();
+    try {
+      await this._persist();
+    } catch (error) {
+      this.data.secrets = this.data.secrets.filter((item) => item.id !== secret.id);
+      this.data.updatedAt = previousUpdatedAt;
+      throw error;
+    }
     return publicSecret(secret);
   }
 
@@ -1412,6 +1514,7 @@ export class Vault {
         ? this._decryptSecret(secret)
         : null;
     const backup = { ...secret };
+    const previousUpdatedAt = this.data.updatedAt;
     secret.name = nextName;
     secret.projectId = nextProjectId;
     secret.allowedOrigins = nextAllowedOrigins;
@@ -1423,6 +1526,7 @@ export class Vault {
       await this._persist();
     } catch (error) {
       Object.assign(secret, backup);
+      this.data.updatedAt = previousUpdatedAt;
       throw error;
     }
     return publicSecret(secret);
@@ -1431,8 +1535,17 @@ export class Vault {
   async deleteSecret(id) {
     this._assertUnlocked();
     const secret = this._findSecretById(id);
+    const previousSecrets = this.data.secrets;
+    const previousUpdatedAt = this.data.updatedAt;
     this.data.secrets = this.data.secrets.filter((item) => item.id !== secret.id);
-    await this._persist();
+    try {
+      await this._persist();
+    } catch (error) {
+      this.data.secrets = previousSecrets;
+      this.data.updatedAt = previousUpdatedAt;
+      throw error;
+    }
+    delete this.usage.secrets[secret.id];
     return { deleted: true };
   }
 
@@ -1464,6 +1577,75 @@ export class Vault {
     const value = this._decryptSecret(secret);
     this.markSecretUsed(secret.id);
     return { project, name: secret.name, scope, value };
+  }
+
+  /**
+   * Atomically authorizes, decrypts, and records usage for multiple secrets
+   * targeting one origin. If any secret fails existence or origin checks,
+   * no secret is decrypted and no usage timestamp is recorded.
+   */
+  resolveManyForUse(projectName, secretNames, targetOrigin) {
+    this._assertUnlocked();
+    if (!Array.isArray(secretNames) || secretNames.length === 0) {
+      throw new VaultError('VALIDATION', 'At least one secret name is required.');
+    }
+    if (secretNames.length > MAX_REQUEST_SECRETS) {
+      throw new VaultError(
+        'VALIDATION',
+        `At most ${MAX_REQUEST_SECRETS} secrets are allowed per request.`,
+      );
+    }
+    const uniqueNames = [];
+    const seen = new Set();
+    for (const rawName of secretNames) {
+      if (typeof rawName !== 'string' || !rawName) {
+        throw new VaultError('VALIDATION', 'Each secret name must be a non-empty string.');
+      }
+      if (!seen.has(rawName)) {
+        seen.add(rawName);
+        uniqueNames.push(rawName);
+      }
+    }
+
+    // Phase 1: atomic authorization across all requested secrets.
+    const resolvedEntries = [];
+    for (const secretName of uniqueNames) {
+      const { secret, project, scope } = this.resolveSecret(projectName, secretName);
+      const allowedOrigins = Array.isArray(secret.allowedOrigins) ? secret.allowedOrigins : [];
+      if (!allowedOrigins.includes(targetOrigin)) {
+        throw new VaultError(
+          'DESTINATION_NOT_ALLOWED',
+          `Secret "${secret.name}" is not allowed for that destination. Add its origin in the web UI first.`,
+        );
+      }
+      resolvedEntries.push({ secret, project, scope });
+    }
+
+    // Phase 2: decrypt all authorized secrets before mutating any usage state.
+    const values = new Map();
+    try {
+      for (const { secret } of resolvedEntries) {
+        values.set(secret.name, this._decryptSecret(secret));
+      }
+    } catch (error) {
+      values.clear();
+      throw error;
+    }
+
+    // Phase 3: record usage only after all authorizations and decryptions succeed.
+    for (const { secret } of resolvedEntries) {
+      this.markSecretUsed(secret.id);
+    }
+
+    return {
+      project: resolvedEntries[0]?.project ?? null,
+      secrets: resolvedEntries.map(({ secret, scope }) => ({
+        id: secret.id,
+        name: secret.name,
+        scope,
+      })),
+      values,
+    };
   }
 
   /**
@@ -1555,8 +1737,15 @@ export class Vault {
       createdAt: nowIso(),
       revokedAt: null,
     };
+    const previousUpdatedAt = this.data.updatedAt;
     this.data.agents.push(agent);
-    await this._persist();
+    try {
+      await this._persist();
+    } catch (error) {
+      this.data.agents = this.data.agents.filter((item) => item.id !== agent.id);
+      this.data.updatedAt = previousUpdatedAt;
+      throw error;
+    }
     return { agent: publicAgent(agent, this.usage), token };
   }
 
@@ -1564,8 +1753,17 @@ export class Vault {
     this._assertUnlocked();
     const agent = this.data.agents.find((item) => item.id === id);
     if (!agent) throw new VaultError('NOT_FOUND', 'Agent was not found.');
-    agent.projects = this._validateAgentProjects(projects);
-    await this._persist();
+    const nextProjects = this._validateAgentProjects(projects);
+    const previousProjects = agent.projects;
+    const previousUpdatedAt = this.data.updatedAt;
+    agent.projects = nextProjects;
+    try {
+      await this._persist();
+    } catch (error) {
+      agent.projects = previousProjects;
+      this.data.updatedAt = previousUpdatedAt;
+      throw error;
+    }
     return publicAgent(agent, this.usage);
   }
 
@@ -1573,8 +1771,16 @@ export class Vault {
     this._assertUnlocked();
     const agent = this.data.agents.find((item) => item.id === id);
     if (!agent) throw new VaultError('NOT_FOUND', 'Agent was not found.');
+    const previousRevokedAt = agent.revokedAt;
+    const previousUpdatedAt = this.data.updatedAt;
     if (!agent.revokedAt) agent.revokedAt = nowIso();
-    await this._persist();
+    try {
+      await this._persist();
+    } catch (error) {
+      agent.revokedAt = previousRevokedAt;
+      this.data.updatedAt = previousUpdatedAt;
+      throw error;
+    }
     return publicAgent(agent, this.usage);
   }
 
@@ -1582,9 +1788,17 @@ export class Vault {
     this._assertUnlocked();
     const found = this.data.agents.some((item) => item.id === id);
     if (!found) throw new VaultError('NOT_FOUND', 'Agent was not found.');
+    const previousAgents = this.data.agents;
+    const previousUpdatedAt = this.data.updatedAt;
     this.data.agents = this.data.agents.filter((item) => item.id !== id);
+    try {
+      await this._persist();
+    } catch (error) {
+      this.data.agents = previousAgents;
+      this.data.updatedAt = previousUpdatedAt;
+      throw error;
+    }
     delete this.usage.agents[id];
-    await this._persist();
     return { deleted: true };
   }
 

@@ -156,10 +156,21 @@
                 <span>Passphrase</span>
                 <input id="unlock-passphrase" type="password" autocomplete="off" />
               </label>
-              <label class="field hidden" id="unlock-keycode-label">
-                <span>Key code</span>
-                <input id="unlock-keycode" type="text" autocomplete="off" spellcheck="false" />
-              </label>
+              <div class="field hidden" id="unlock-keycode-label">
+                <label for="unlock-keycode">Key code</label>
+                <div class="input-with-toggle">
+                  <input id="unlock-keycode" type="password" autocomplete="off" spellcheck="false" />
+                  <button
+                    type="button"
+                    class="button ghost mini input-toggle"
+                    data-toggle-password="unlock-keycode"
+                    aria-label="Show key code"
+                    aria-pressed="false"
+                  >
+                    Show
+                  </button>
+                </div>
+              </div>
               <p id="unlock-error" class="error hidden" role="alert"></p>
               <button id="unlock-submit" class="button primary wide" type="submit">Unlock</button>
             </form>
@@ -345,10 +356,21 @@
             <span>Passphrase</span>
             <input id="step-up-passphrase" type="password" autocomplete="off" />
           </label>
-          <label class="field hidden" id="step-up-keycode-label">
-            <span>Key code</span>
-            <input id="step-up-keycode" type="text" autocomplete="off" spellcheck="false" />
-          </label>
+          <div class="field hidden" id="step-up-keycode-label">
+            <label for="step-up-keycode">Key code</label>
+            <div class="input-with-toggle">
+              <input id="step-up-keycode" type="password" autocomplete="off" spellcheck="false" />
+              <button
+                type="button"
+                class="button ghost mini input-toggle"
+                data-toggle-password="step-up-keycode"
+                aria-label="Show key code"
+                aria-pressed="false"
+              >
+                Show
+              </button>
+            </div>
+          </div>
           <p id="step-up-error" class="error hidden" role="alert"></p>
           <div class="dialog-actions">
             <button id="step-up-cancel" class="button ghost" type="button">Cancel</button>
@@ -439,8 +461,8 @@
         <section class="token-connect">
           <h3>Connect a coding harness</h3>
           <p class="hint">
-            Pick your tool, then copy the one-shot terminal command (includes --token) or hand the
-            token-free setup prompt to your agent so the CLI asks for the token with hidden input.
+            Pick your tool, then run the terminal command (prompts with hidden input so no token
+            hits shell history) or hand the setup prompt to your agent.
           </p>
           <label class="field">
             <span>Harness</span>
@@ -453,6 +475,10 @@
               <option value="toml">TOML (mcp_servers)</option>
               <option value="yaml">YAML (mcpServers)</option>
             </select>
+          </label>
+          <label class="checkbox">
+            <input id="agent-token-include-flag" type="checkbox" />
+            <span>Include raw --token inline (not recommended: saves token in shell history)</span>
           </label>
           <div class="connect-block">
             <div class="connect-heading">
@@ -500,10 +526,21 @@
             <span>Current passphrase</span>
             <input id="rotate-current-passphrase" type="password" autocomplete="off" />
           </label>
-          <label class="field hidden" id="rotate-current-keycode-label">
-            <span>Current key code</span>
-            <input id="rotate-current-keycode" type="text" autocomplete="off" spellcheck="false" />
-          </label>
+          <div class="field hidden" id="rotate-current-keycode-label">
+            <label for="rotate-current-keycode">Current key code</label>
+            <div class="input-with-toggle">
+              <input id="rotate-current-keycode" type="password" autocomplete="off" spellcheck="false" />
+              <button
+                type="button"
+                class="button ghost mini input-toggle"
+                data-toggle-password="rotate-current-keycode"
+                aria-label="Show key code"
+                aria-pressed="false"
+              >
+                Show
+              </button>
+            </div>
+          </div>
 
           <div class="segmented" id="rotate-next-methods" role="tablist" aria-label="New credential">
             <button type="button" class="segment active" data-rotate-next="passphrase">New passphrase</button>
@@ -596,7 +633,10 @@
           </label>
           <label class="field">
             <span>Value</span>
-            <textarea id="secret-value" rows="5" class="masked" autocomplete="off" spellcheck="false"></textarea>
+            <div class="secret-mask-wrap">
+              <div id="secret-value-mirror" class="secret-mask-mirror" aria-hidden="true"></div>
+              <textarea id="secret-value" rows="5" class="masked" autocomplete="off" spellcheck="false"></textarea>
+            </div>
           </label>
           <p class="hint">Revealing later requires confirming your passphrase or key code, and the value is shown only for a short countdown.</p>
           <button id="secret-value-toggle" class="text-button" type="button">Show value</button>
