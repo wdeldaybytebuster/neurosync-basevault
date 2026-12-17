@@ -107,6 +107,52 @@ export function isSessionLoss(error) {
   );
 }
 
+// One origin per entry, deliberately. Selecting a preset adds one exact origin
+// to the secret; adding a whole provider in one click would widen an allowlist
+// past what the secret actually needs.
+export const ORIGIN_PRESETS = Object.freeze([
+  { provider: 'Cloudflare', items: [['https://api.cloudflare.com', 'REST API']] },
+  {
+    provider: 'GitHub',
+    items: [
+      ['https://api.github.com', 'REST API'],
+      ['https://uploads.github.com', 'release assets'],
+      ['https://raw.githubusercontent.com', 'raw file reads'],
+    ],
+  },
+  { provider: 'Anthropic', items: [['https://api.anthropic.com', 'Messages API']] },
+  { provider: 'OpenAI', items: [['https://api.openai.com', 'REST API']] },
+  { provider: 'Stripe', items: [['https://api.stripe.com', 'REST API']] },
+  {
+    provider: 'Slack',
+    items: [
+      ['https://slack.com', 'Web API'],
+      ['https://hooks.slack.com', 'incoming webhooks'],
+    ],
+  },
+  { provider: 'Discord', items: [['https://discord.com', 'API and webhooks']] },
+  { provider: 'Twilio', items: [['https://api.twilio.com', 'REST API']] },
+  { provider: 'Resend', items: [['https://api.resend.com', 'email API']] },
+  { provider: 'SendGrid', items: [['https://api.sendgrid.com', 'email API']] },
+  { provider: 'Vercel', items: [['https://api.vercel.com', 'REST API']] },
+  {
+    provider: 'Google APIs',
+    items: [
+      ['https://www.googleapis.com', 'REST APIs'],
+      ['https://oauth2.googleapis.com', 'token exchange'],
+    ],
+  },
+  {
+    provider: 'Hugging Face',
+    items: [
+      ['https://huggingface.co', 'Hub API, webhooks, and /mcp'],
+      ['https://router.huggingface.co', 'Inference Providers'],
+      ['https://api.endpoints.huggingface.cloud', 'Inference Endpoints'],
+      ['https://datasets-server.huggingface.co', 'Datasets Server'],
+    ],
+  },
+]);
+
 /**
  * Harnesses supported by `Secrets connect`. Kept in sync with
  * HARNESSES in src/connect.mjs; the dialog only needs id and label.

@@ -85,8 +85,11 @@ reads a credential from argv, an environment variable, or a file.
 - **Allowed API origins** (*which exact websites or APIs are allowed to
   receive this key*) — one exact `scheme://host[:port]` per line (`localhost` and
   `127.0.0.1` are separate origins). Required before an agent can use the secret
-  over HTTP. No wildcards, paths, or credentials. Presets add one known host per
-  click.
+  over HTTP. No wildcards, paths, or credentials. A secret can list at most 20
+  origins. Presets add one known host per click; the picker includes the four
+  Hugging Face core origins. See [HUGGINGFACE_SETUP.md](HUGGINGFACE_SETUP.md)
+  for the Global `HF_TOKEN` definition, per-Space and per-Job origins, and
+  verification.
 
 **Edit** changes name, project, origins, or value. Leaving the value blank keeps
 the current value. Renames and moves re-encrypt the value with a fresh nonce.

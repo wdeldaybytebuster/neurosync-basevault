@@ -9,6 +9,15 @@ for the same code. The encrypted vault schema remains `v2`.
 
 ## [Unreleased]
 
+### Added
+
+- Hugging Face core origins in the UI origin-preset picker (`https://huggingface.co`, `https://router.huggingface.co`, `https://api.endpoints.huggingface.cloud`, `https://datasets-server.huggingface.co`), plus `docs/HUGGINGFACE_SETUP.md` for a Global `HF_TOKEN` secret covering Datasets, Spaces/ZeroGPU (`X-HF-Authorization`), Jobs, Endpoints, webhooks, and the official MCP server.
+- Secret-free verification helper `src/verify-hf-token.mjs`: calls `POST /mcp-api/use` for `GET https://huggingface.co/api/whoami-v2` with Global-only resolution and prints only HTTP status, username, account type, and org names (never uses `/reveal` or prints tokens).
+
+### Security
+
+- Documented and tested that the outbound HTTP proxy returns `3xx` responses as-is without following redirects or forwarding `Authorization` to cross-origin CDN, Xet/LFS, or S3 hosts, and that legacy `https://api-inference.huggingface.co` is absent from presets and blocked by the `HF_TOKEN` allowlist.
+
 ## [3.1.0-beta.3] - 2026-12-14
 
 ### Added
