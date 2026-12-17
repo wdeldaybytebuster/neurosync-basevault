@@ -69,7 +69,9 @@ this key": each entry is an exact `scheme://host[:port]` with no wildcards,
 paths, or credentials. Note that `http://localhost:8080` and
 `http://127.0.0.1:8080` are separate origins. A secret only works on its
 allowlisted origins, so the same key cannot be replayed against a host you did
-not approve. Provider presets add one known origin per click.
+not approve. Provider presets add one known origin per click; the picker includes the four
+Hugging Face core origins (see [HUGGINGFACE_SETUP.md](HUGGINGFACE_SETUP.md) for a
+global `HF_TOKEN`).
 
 ![New Secret dialog with an explicit allowed origin](./assets/04-new-secret-origins.png)
 

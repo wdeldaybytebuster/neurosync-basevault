@@ -278,6 +278,7 @@ server. There is no inactivity auto-lock of the daemon key — lock explicitly.
 - [Quickstart & Common Errors](docs/QUICKSTART.md#common-errors--instant-fixes)
 - [Harness setup](docs/HARNESS-SETUP.md)
 - [User manual](docs/USER-MANUAL.md)
+- [Hugging Face global HF_TOKEN setup](docs/HUGGINGFACE_SETUP.md)
 - [Security model](docs/SECURITY-MODEL.md)
 - [Agent skill](skills/secrets-vault/SKILL.md)
 - [Contributing](CONTRIBUTING.md)

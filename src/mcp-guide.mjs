@@ -96,6 +96,9 @@ Returns \`{ status, statusText, contentType, body, truncated }\` with raw, \`enc
 }
 \`\`\`
 
+### Provider Note: Global Hugging Face \`HF_TOKEN\`
+A Global \`HF_TOKEN\` secret allowlisting the four exact origins \`https://huggingface.co\`, \`https://router.huggingface.co\`, \`https://api.endpoints.huggingface.cloud\`, and \`https://datasets-server.huggingface.co\` uses the default \`Authorization: Bearer ...\` header. For public or ZeroGPU \`https://<space>.hf.space\` calls at an exact human-added origin, set \`header_name: "X-HF-Authorization"\` (with \`value_prefix: "Bearer "\`) so the token is not exposed to the Space's code; use \`Authorization\` only for trusted or private Spaces that require it. Jobs exposed ports use exact \`https://<job-id>--<port>.hf.jobs\` origins with the default header. Wildcards are unsupported, \`https://api-inference.huggingface.co\` is shut down (use \`https://router.huggingface.co\`), and redirects are never followed so tokens are not forwarded to CDN, Xet/LFS, or S3 hosts.
+
 ### Mode B: Multi-Secret Form Body (\`application/x-www-form-urlencoded\`)
 Send multiple credentials (up to 16) in an OAuth 2.0 or webhook form body without supplying \`secret_name\`. BaseVault performs single-pass substitution and encodes values with \`encodeURIComponent\`.
 

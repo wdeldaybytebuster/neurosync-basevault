@@ -73,6 +73,35 @@ Defaults to `Authorization: Bearer <secret>`. Set `header_name` (e.g.
 }
 ```
 
+### Provider Recipe — Global Hugging Face `HF_TOKEN`
+
+A Global secret named `HF_TOKEN` with the four exact core origins
+(`https://huggingface.co`, `https://router.huggingface.co`,
+`https://api.endpoints.huggingface.cloud`, `https://datasets-server.huggingface.co`)
+uses the default `Authorization: Bearer ...` header. For public or ZeroGPU Space
+calls at an exact, human-added origin `https://<space>.hf.space`, use:
+
+```json
+{
+  "project": null,
+  "secret_name": "HF_TOKEN",
+  "url": "https://your-space.hf.space/",
+  "method": "POST",
+  "header_name": "X-HF-Authorization",
+  "value_prefix": "Bearer "
+}
+```
+
+`X-HF-Authorization` keeps the token away from the Space's own Python/Gradio
+code. Use `Authorization` only for trusted or private Spaces that require it.
+Jobs exposed ports use an exact `https://<job-id>--<port>.hf.jobs` origin with
+the default `Authorization` header. BaseVault does not support wildcards; if a
+Space or Job origin is refused, give the human the exact `scheme://host[:port]`
+to add. The legacy `https://api-inference.huggingface.co` host is shut down and
+is not allowed; use `https://router.huggingface.co`. Redirects are never
+followed and `Location` headers are not returned, so `/resolve/...` CDN
+redirects do not receive the token.
+
 ### `use_secret_http` — Multi-Secret Form & JSON Body Templates
 
 Use `body_template` + `secrets` (up to 16 entries `{ name, placeholder, value_prefix? }`)

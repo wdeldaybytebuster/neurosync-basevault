@@ -132,7 +132,10 @@ Before connecting, the daemon rejects URLs that resolve to private, loopback
 (except explicit literals), link-local, metadata, CGNAT, or IPv6-private ranges.
 DNS answers are checked and the resolved public IP is pinned for the actual
 request, preventing rebinding between check and connect. Redirects are disabled
-for git; HTTP responses are returned as-is, including 3xx.
+for git; HTTP responses are returned as-is, including 3xx. The HTTP proxy never
+follows redirects, so `Authorization` and other injected headers are never
+forwarded to a cross-origin `Location` host (for example a CDN, Xet/LFS host,
+or S3). Response headers, including `Location`, are not returned to the caller.
 
 ## Threat model
 
