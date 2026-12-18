@@ -97,9 +97,11 @@ the current value. Renames and moves re-encrypt the value with a fresh nonce.
 
 ### Projects
 
-Projects group secrets and scope agents. The sidebar shows **Global** plus each
-project. Deleting a project moves its secrets to Global rather than destroying
-them. Global secrets are always readable by any approved agent.
+Projects group secrets and scope agents. The context rail shows **Global** plus
+each project. Deleting a project moves its `ready` secrets to Global rather than
+destroying them, while any unpopulated `pending` (`Needs Secret`) scaffolds in
+that project are permanently deleted. Global secrets are always readable by any
+approved agent.
 
 ### Agents
 
@@ -220,10 +222,18 @@ body-template recipes, error recovery, and the non-modification boundary.
 | Tool | Returns |
 | --- | --- |
 | `vault_status` | `vaultExists`, `locked`, `methods`, `projects`, timings, agent |
-| `list_secrets` | Names and scopes for a project or Global |
+| `list_secrets` | Names, scopes, and `status: "pending"` for any `Needs Secret` placeholders |
+| `scaffold_secret` | Creates a project-scoped metadata-only `Needs Secret` placeholder (`409` on overwrite, rejects `Global` & values) |
 | `use_secret_http` | `{ status, statusText, contentType, body, truncated }` |
 | `git_clone` | `{ ok, destination, branch, url, output }` |
 | `lock_vault` | Locks the vault |
+
+`scaffold_secret` rules:
+
+- Strictly project-scoped: target `project` must be approved on the calling agent token (`Global` is refused with `403 PROJECT_NOT_ALLOWED`).
+- Metadata-only: payloads carrying secret values or unknown keys are refused (`400`) without echoing or auditing the rejected value.
+- No overwrite: colliding with any existing `ready` or `pending` secret returns `409`.
+- `pending` entries block `use_secret_http`, `git_clone`, and UI `Reveal` with `409 SECRET_PENDING` until the human supplies the value via the **Add Secret** modal in the web UI.
 
 `use_secret_http` rules:
 

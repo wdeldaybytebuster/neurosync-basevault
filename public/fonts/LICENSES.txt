@@ -1,0 +1,20 @@
+Self-Hosted Fonts Bundled in BaseVault (`public/fonts/`)
+=========================================================
+
+All typography assets in this directory are distributed under the
+SIL Open Font License, Version 1.1 (OFL-1.1).
+
+1. Inter (Variable, Latin subset)
+   - File: inter-latin-wght-normal.woff2
+   - Copyright: The Inter Project Authors (Rasmus Andersson)
+   - License: SIL Open Font License 1.1 (https://openfontlicense.org)
+
+2. Montserrat (Variable, Latin subset)
+   - File: montserrat-latin-wght-normal.woff2
+   - Copyright: The Montserrat Project Authors (Julieta Ulanovsky, Sol Matas, Juan Pablo del Peral, Jacques Le Bailly)
+   - License: SIL Open Font License 1.1 (https://openfontlicense.org)
+
+3. Fira Code (Variable, Latin subset)
+   - File: fira-code-latin-wght-normal.woff2
+   - Copyright: The Fira Code Project Authors (Nikita Prokopov)
+   - License: SIL Open Font License 1.1 (https://openfontlicense.org)

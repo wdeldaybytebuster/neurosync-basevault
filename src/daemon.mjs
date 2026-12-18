@@ -42,6 +42,10 @@ const DEFAULT_AUDIT_ROTATE_BYTES = 5 * 1024 * 1024;
 const AUDIT_TAIL_MAX_BYTES = 64 * 1024;
 const AUDIT_DEFAULT_LIMIT = 25;
 const AUDIT_MAX_LIMIT = 100;
+const DEFAULT_SCAFFOLD_WINDOW_MS = 60 * 1000;
+const DEFAULT_SCAFFOLD_MAX_REQUESTS = 20;
+const DEFAULT_SCAFFOLD_GLOBAL_MAX_REQUESTS = 60;
+const ALLOWED_SCAFFOLD_KEYS = new Set(['project', 'name', 'allowedOrigins', 'note']);
 
 async function readTailJsonLines(filePath, maxBytes = AUDIT_TAIL_MAX_BYTES) {
   let handle = null;
@@ -113,7 +117,7 @@ class HttpError extends Error {
 function securityHeaders() {
   return {
     'Content-Security-Policy':
-      "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+      "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
     'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'no-referrer',
     'Cross-Origin-Opener-Policy': 'same-origin',
@@ -217,6 +221,8 @@ function mapError(error) {
       case 'CONFLICT':
       case 'VAULT_EXISTS':
         return new HttpError(409, error.message);
+      case 'SECRET_PENDING':
+        return codedError(409, error.message, 'SECRET_PENDING');
       case 'ROTATION_IN_PROGRESS':
         return new HttpError(409, error.message, { 'Retry-After': '1' }, { code: 'ROTATION_IN_PROGRESS' });
       case 'SECONDARY_SLOT_REQUIRED':
@@ -379,6 +385,9 @@ export async function startDaemon({
   lockDrainMs = DEFAULT_LOCK_DRAIN_MS,
   revealWindowMs = REVEAL_WINDOW_MS,
   auditMaxBytes = DEFAULT_AUDIT_ROTATE_BYTES,
+  scaffoldWindowMs = DEFAULT_SCAFFOLD_WINDOW_MS,
+  scaffoldMaxRequests = DEFAULT_SCAFFOLD_MAX_REQUESTS,
+  scaffoldGlobalMaxRequests = DEFAULT_SCAFFOLD_GLOBAL_MAX_REQUESTS,
 } = {}) {
   if (host !== '127.0.0.1') {
     throw new Error('The Secrets daemon only binds to 127.0.0.1.');
@@ -403,6 +412,15 @@ export async function startDaemon({
   }
   if (!Number.isInteger(auditMaxBytes) || auditMaxBytes < 1) {
     throw new Error('auditMaxBytes must be a positive integer.');
+  }
+  if (!Number.isFinite(scaffoldWindowMs) || scaffoldWindowMs <= 0) {
+    throw new Error('scaffoldWindowMs must be a positive number.');
+  }
+  if (!Number.isInteger(scaffoldMaxRequests) || scaffoldMaxRequests < 1) {
+    throw new Error('scaffoldMaxRequests must be a positive integer.');
+  }
+  if (!Number.isInteger(scaffoldGlobalMaxRequests) || scaffoldGlobalMaxRequests < 1) {
+    throw new Error('scaffoldGlobalMaxRequests must be a positive integer.');
   }
 
   await ensureDataDir(dataDir);
@@ -446,6 +464,8 @@ export async function startDaemon({
   const mcpToken = randomToken(32);
   const sessions = new Map();
   const unlockFailures = [];
+  const scaffoldRequestsByAgent = new Map();
+  const scaffoldRequestsGlobal = [];
   const inFlight = new Set();
   let unlockBusy = false;
   let rotationBusy = false;
@@ -735,6 +755,39 @@ export async function startDaemon({
         'Retry-After': String(retry),
       });
     }
+  }
+
+  function checkScaffoldRateLimit(agentId) {
+    const now = Date.now();
+    const cutoff = now - scaffoldWindowMs;
+    while (scaffoldRequestsGlobal.length > 0 && scaffoldRequestsGlobal[0] < cutoff) {
+      scaffoldRequestsGlobal.shift();
+    }
+    let agentHits = scaffoldRequestsByAgent.get(agentId);
+    if (!agentHits) {
+      agentHits = [];
+      scaffoldRequestsByAgent.set(agentId, agentHits);
+    }
+    while (agentHits.length > 0 && agentHits[0] < cutoff) {
+      agentHits.shift();
+    }
+    if (agentHits.length >= scaffoldMaxRequests) {
+      const retry = Math.max(1, Math.ceil((agentHits[0] + scaffoldWindowMs - now) / 1000));
+      throw new HttpError(429, 'Too many scaffold requests. Wait and try again.', {
+        'Retry-After': String(retry),
+      });
+    }
+    if (scaffoldRequestsGlobal.length >= scaffoldGlobalMaxRequests) {
+      const retry = Math.max(
+        1,
+        Math.ceil((scaffoldRequestsGlobal[0] + scaffoldWindowMs - now) / 1000),
+      );
+      throw new HttpError(429, 'Too many scaffold requests. Wait and try again.', {
+        'Retry-After': String(retry),
+      });
+    }
+    agentHits.push(now);
+    scaffoldRequestsGlobal.push(now);
   }
 
   async function authenticate(session, { method, credential, mode }) {
@@ -1125,13 +1178,18 @@ export async function startDaemon({
     if (match) {
       const [, id, action] = match;
       if (action === 'update') {
+        const before = vault.listSecrets().find((item) => item.id === id);
         const secret = await vault.updateSecret(id, {
           name: body.name,
           value: body.value,
           projectId: body.projectId,
           allowedOrigins: body.allowedOrigins,
         });
-        audit('secret_update', { name: secret.name, projectId: secret.projectId });
+        audit('secret_update', {
+          name: secret.name,
+          projectId: secret.projectId,
+          ...(before?.status === 'pending' && secret.status === 'ready' ? { promoted: true } : {}),
+        });
         return sendJson(res, 200, { secret });
       }
       const existing = vault.listSecrets().find((secret) => secret.id === id);
@@ -1222,6 +1280,54 @@ export async function startDaemon({
       const listing = vault.listForAgent(body.project);
       audit('mcp_list', { project: listing.project, agent: agent.name });
       return sendJson(res, 200, listing);
+    }
+
+    if (pathname === '/mcp-api/scaffold') {
+      if (locking) {
+        throw codedError(
+          423,
+          'The vault is locking. Retry after the current operation drains.',
+          'LOCKING',
+        );
+      }
+      const agent = requireAgent(req);
+      checkScaffoldRateLimit(agent.id);
+      for (const key of Object.keys(body)) {
+        if (!ALLOWED_SCAFFOLD_KEYS.has(key)) {
+          throw new HttpError(
+            400,
+            'Scaffold requests accept only project, name, allowedOrigins, and note; secret values are forbidden.',
+          );
+        }
+      }
+      if (
+        typeof body.project !== 'string' ||
+        body.project.trim().length === 0 ||
+        Vault._isGlobalScope(body.project.trim().toLowerCase())
+      ) {
+        throw codedError(
+          403,
+          'Scaffolding into Global scope is not allowed. Specify an approved project.',
+          'PROJECT_NOT_ALLOWED',
+        );
+      }
+      const { project } = vault.assertAgentProject(agent, body.project);
+      return withInFlight(async () => {
+        const result = await vault.scaffoldSecret({
+          name: body.name,
+          projectName: project.name,
+          allowedOrigins: body.allowedOrigins,
+          requestedBy: agent.name,
+          requestNote: body.note,
+        });
+        audit('mcp_scaffold', {
+          project: project.name,
+          name: result.secret.name,
+          originCount: result.secret.allowedOrigins.length,
+          agent: agent.name,
+        });
+        return sendJson(res, 200, { ok: true, project: result.project, secret: result.secret });
+      });
     }
 
     if (pathname === '/mcp-api/use') {
@@ -1376,6 +1482,19 @@ export async function startDaemon({
       ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
       ['/lib.js', ['lib.js', 'text/javascript; charset=utf-8']],
       ['/styles.css', ['styles.css', 'text/css; charset=utf-8']],
+      ['/assets/basevault-logo.png', ['assets/basevault-logo.png', 'image/png']],
+      [
+        '/fonts/inter-latin-wght-normal.woff2',
+        ['fonts/inter-latin-wght-normal.woff2', 'font/woff2'],
+      ],
+      [
+        '/fonts/montserrat-latin-wght-normal.woff2',
+        ['fonts/montserrat-latin-wght-normal.woff2', 'font/woff2'],
+      ],
+      [
+        '/fonts/fira-code-latin-wght-normal.woff2',
+        ['fonts/fira-code-latin-wght-normal.woff2', 'font/woff2'],
+      ],
     ]);
     const entry = staticFiles.get(url.pathname);
     if (!entry) {

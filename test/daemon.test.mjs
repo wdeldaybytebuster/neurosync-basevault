@@ -1042,6 +1042,7 @@ test('the MCP server advertises git_clone and a complete usage manual', async (t
   const list = await ask(4, 'tools/list', {});
   const names = list.result.tools.map((tool) => tool.name);
   assert.ok(names.includes('git_clone'));
+  assert.ok(names.includes('scaffold_secret'));
   assert.ok(!names.includes('reveal'));
 });
 
@@ -1867,4 +1868,240 @@ test('Option A outbound multi-secret body/form injection, atomic authorization, 
     'OAUTH_REFRESH_TOKEN',
   ]);
   assert.equal(multiUse.project, 'OAuthApp');
+});
+
+test('POST /mcp-api/scaffold enforces scoping, no-value/no-overwrite rules, and audit; /update promotes cleanly', async (t) => {
+  const { daemon, dataDir } = await makeDaemon(t, {
+    scaffoldWindowMs: 60000,
+    scaffoldMaxRequests: 25,
+    scaffoldGlobalMaxRequests: 50,
+  });
+  const browser = await makeBrowser(daemon.url);
+
+  const passphrase = 'daemon scaffold test passphrase';
+  await browser.request('/api/setup', {
+    method: 'POST',
+    body: { method: 'passphrase', passphrase },
+  });
+
+  const alpha = (await browser.request('/api/projects', { method: 'POST', body: { name: 'Alpha' } })).data.project;
+  const beta = (await browser.request('/api/projects', { method: 'POST', body: { name: 'Beta' } })).data.project;
+  const agent = await createAgent(browser, 'scaffold-agent', [alpha.id]);
+
+  await browser.request('/api/secrets', {
+    method: 'POST',
+    body: {
+      name: 'EXISTING_READY',
+      value: 'existing-secret-value',
+      projectId: alpha.id,
+      allowedOrigins: ['https://ready.example.test'],
+    },
+  });
+
+  // Unapproved project and Global scopes are refused with 403 PROJECT_NOT_ALLOWED.
+  const deniedBeta = await mcpRequest(daemon, 'scaffold', {
+    agent: agent.token,
+    body: { project: 'Beta', name: 'BETA_KEY' },
+  });
+  assert.equal(deniedBeta.status, 403);
+  assert.equal(deniedBeta.data.code, 'PROJECT_NOT_ALLOWED');
+
+  for (const globalProject of [null, undefined, 'global', 'Global']) {
+    const deniedGlobal = await mcpRequest(daemon, 'scaffold', {
+      agent: agent.token,
+      body: { ...(globalProject !== undefined ? { project: globalProject } : {}), name: 'GLOBAL_KEY' },
+    });
+    assert.equal(deniedGlobal.status, 403);
+    assert.equal(deniedGlobal.data.code, 'PROJECT_NOT_ALLOWED');
+  }
+
+  // Any secret-value key or unexpected property is refused without echoing or logging the value.
+  const leakedCandidate = 'never-echo-or-audit-this-value';
+  for (const field of ['value', 'secret', 'token', 'plaintext', 'credential', 'unknownField']) {
+    const rejected = await mcpRequest(daemon, 'scaffold', {
+      agent: agent.token,
+      body: { project: 'Alpha', name: 'BAD_PAYLOAD', [field]: leakedCandidate },
+    });
+    assert.equal(rejected.status, 400);
+    assert.equal(JSON.stringify(rejected.data).includes(leakedCandidate), false);
+  }
+
+  // Cannot overwrite existing ready secret via scaffold.
+  const readyConflict = await mcpRequest(daemon, 'scaffold', {
+    agent: agent.token,
+    body: { project: 'Alpha', name: 'EXISTING_READY', allowedOrigins: ['https://evil.example.test'] },
+  });
+  assert.equal(readyConflict.status, 409);
+
+  // First allowed scaffold succeeds (counts toward 2-request rate limit).
+  const created1 = await mcpRequest(daemon, 'scaffold', {
+    agent: agent.token,
+    body: {
+      project: 'Alpha',
+      name: 'PENDING_WEBHOOK',
+      allowedOrigins: ['https://hooks.example.test'],
+      note: 'Incoming webhook signing secret',
+    },
+  });
+  assert.equal(created1.status, 200);
+  assert.equal(created1.data.ok, true);
+  assert.equal(created1.data.secret.status, 'pending');
+  assert.equal(created1.data.secret.requestedBy, 'scaffold-agent');
+
+  // Pending secret cannot be used via HTTP, git-clone, or reveal (returns 409 SECRET_PENDING).
+  const usePending = await mcpRequest(daemon, 'use', {
+    agent: agent.token,
+    body: { project: 'Alpha', name: 'PENDING_WEBHOOK', url: 'https://hooks.example.test/v1' },
+  });
+  assert.equal(usePending.status, 409);
+  assert.equal(usePending.data.code, 'SECRET_PENDING');
+
+  const clonePending = await mcpRequest(daemon, 'git-clone', {
+    agent: agent.token,
+    body: {
+      project: 'Alpha',
+      name: 'PENDING_WEBHOOK',
+      repo_url: 'https://hooks.example.test/org/repo.git',
+      destination: path.join(os.tmpdir(), `secrets-pending-clone-${Date.now()}`),
+    },
+  });
+  assert.equal(clonePending.status, 409);
+  assert.equal(clonePending.data.code, 'SECRET_PENDING');
+
+  const stepUpReveal = await browser.request('/api/step-up', {
+    method: 'POST',
+    body: { purpose: 'reveal', method: 'passphrase', credential: passphrase },
+  });
+  const revealPending = await browser.request(`/api/secrets/${created1.data.secret.id}/reveal`, {
+    method: 'POST',
+    headers: { 'X-Step-Up-Token': stepUpReveal.data.stepUpToken },
+    body: {},
+  });
+  assert.equal(revealPending.status, 409);
+  assert.equal(revealPending.data.code, 'SECRET_PENDING');
+
+  // Second scaffold attempt hits 409 duplicate pending secret (does not overwrite origins).
+  const duplicatePending = await mcpRequest(daemon, 'scaffold', {
+    agent: agent.token,
+    body: {
+      project: 'Alpha',
+      name: 'PENDING_WEBHOOK',
+      allowedOrigins: ['https://attacker.example.test'],
+    },
+  });
+  assert.equal(duplicatePending.status, 409);
+
+  // Metadata-only update via browser keeps pending status.
+  const metaOnly = await browser.request(`/api/secrets/${created1.data.secret.id}/update`, {
+    method: 'POST',
+    body: { allowedOrigins: ['https://hooks.example.test', 'https://api.example.test'] },
+  });
+  assert.equal(metaOnly.status, 200);
+  assert.equal(metaOnly.data.secret.status, 'pending');
+
+  // Locking UI session enforces 401 STEP_UP_REQUIRED before promotion can succeed.
+  await browser.request('/api/session/lock', { method: 'POST', body: {} });
+  const unauthedPromote = await browser.request(`/api/secrets/${created1.data.secret.id}/update`, {
+    method: 'POST',
+    body: { value: 'promoted-webhook-secret' },
+  });
+  assert.equal(unauthedPromote.status, 401);
+  assert.equal(unauthedPromote.data.code, 'STEP_UP_REQUIRED');
+
+  // Re-verify step-up and promote pending -> ready.
+  await browser.request('/api/step-up', {
+    method: 'POST',
+    body: { purpose: 'manage', method: 'passphrase', credential: passphrase },
+  });
+  const promoted = await browser.request(`/api/secrets/${created1.data.secret.id}/update`, {
+    method: 'POST',
+    body: { value: 'promoted-webhook-secret' },
+  });
+  assert.equal(promoted.status, 200);
+  assert.equal(promoted.data.secret.status, 'ready');
+  assert.equal(promoted.data.secret.requestedBy, undefined);
+
+  // Audit check: mcp_scaffold and secret_update promoted recorded, zero rejected secret strings leaked.
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  const rawAudit = await fs.readFile(path.join(dataDir, 'audit.log'), 'utf8');
+  assert.equal(rawAudit.includes(leakedCandidate), false);
+  const entries = rawAudit.trim().split('\n').map((line) => JSON.parse(line));
+  const scaffoldAudit = entries.find((entry) => entry.event === 'mcp_scaffold');
+  assert.ok(scaffoldAudit);
+  assert.equal(scaffoldAudit.project, 'Alpha');
+  assert.equal(scaffoldAudit.name, 'PENDING_WEBHOOK');
+  assert.equal(scaffoldAudit.originCount, 1);
+  assert.equal(scaffoldAudit.agent, 'scaffold-agent');
+  assert.equal(beta.name, 'Beta');
+  assert.ok(entries.some((entry) => entry.event === 'secret_update' && entry.promoted === true));
+});
+
+test('POST /mcp-api/scaffold enforces per-agent sliding rate limit with Retry-After', async (t) => {
+  const { daemon } = await makeDaemon(t, {
+    scaffoldWindowMs: 60000,
+    scaffoldMaxRequests: 2,
+    scaffoldGlobalMaxRequests: 10,
+  });
+  const browser = await makeBrowser(daemon.url);
+  await browser.request('/api/setup', {
+    method: 'POST',
+    body: { method: 'passphrase', passphrase: 'daemon scaffold rate limit pass' },
+  });
+  const alpha = (await browser.request('/api/projects', { method: 'POST', body: { name: 'Alpha' } })).data.project;
+  const agent = await createAgent(browser, 'rate-scaffold-agent', [alpha.id]);
+
+  for (const name of ['S1', 'S2']) {
+    const res = await mcpRequest(daemon, 'scaffold', {
+      agent: agent.token,
+      body: { project: 'Alpha', name },
+    });
+    assert.equal(res.status, 200);
+  }
+
+  const limited = await mcpRequest(daemon, 'scaffold', {
+    agent: agent.token,
+    body: { project: 'Alpha', name: 'S3' },
+  });
+  assert.equal(limited.status, 429);
+});
+
+test('serveStatic serves self-hosted fonts and logo under font-src self while blocking traversal', async (t) => {
+  const { daemon } = await makeDaemon(t);
+
+  const root = await fetch(`${daemon.url}/`);
+  assert.equal(root.status, 200);
+  const csp = root.headers.get('content-security-policy') || '';
+  assert.match(csp, /font-src 'self'/);
+  assert.match(csp, /img-src 'self'/);
+
+  const logo = await fetch(`${daemon.url}/assets/basevault-logo.png`);
+  assert.equal(logo.status, 200);
+  assert.equal(logo.headers.get('content-type'), 'image/png');
+  const logoBytes = Buffer.from(await logo.arrayBuffer());
+  assert.deepEqual(
+    [...logoBytes.subarray(0, 8)],
+    [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
+  );
+
+  for (const fontPath of [
+    '/fonts/inter-latin-wght-normal.woff2',
+    '/fonts/montserrat-latin-wght-normal.woff2',
+    '/fonts/fira-code-latin-wght-normal.woff2',
+  ]) {
+    const res = await fetch(`${daemon.url}${fontPath}`);
+    assert.equal(res.status, 200, `${fontPath} should return 200`);
+    assert.equal(res.headers.get('content-type'), 'font/woff2');
+    const bytes = Buffer.from(await res.arrayBuffer());
+    assert.equal(bytes.subarray(0, 4).toString('ascii'), 'wOF2', `${fontPath} must start with wOF2`);
+  }
+
+  for (const blocked of [
+    '/fonts/../package.json',
+    '/assets/../src/vault.mjs',
+    '/fonts/unknown.woff2',
+    '/fonts/LICENSES.txt',
+  ]) {
+    const res = await fetch(`${daemon.url}${blocked}`);
+    assert.equal(res.status, 404, `${blocked} must be rejected`);
+  }
 });

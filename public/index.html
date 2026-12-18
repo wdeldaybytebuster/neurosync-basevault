@@ -17,8 +17,8 @@
             type="button"
             aria-controls="left-pane"
             aria-expanded="true"
-            aria-label="Toggle navigation pane"
-            title="Toggle navigation pane ([)"
+            aria-label="Toggle modules pane"
+            title="Toggle modules pane ([)"
           >
             <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <rect x="3" y="4" width="18" height="16" rx="2" />
@@ -26,59 +26,105 @@
             </svg>
           </button>
           <div class="brand">
-            <span class="brand-mark" aria-hidden="true">
-              <svg id="basevault-logo" viewBox="0 0 100 100" fill="none" aria-hidden="true">
-                <path
-                  d="M50 10 L90 25 L90 55 C90 75 50 90 50 90 C50 90 10 75 10 55 L10 25 Z"
-                  fill="var(--logo-shield-fill)"
-                  stroke="currentColor"
-                  stroke-width="4"
-                  stroke-linejoin="round"
-                />
-                <g transform="translate(50,53) scale(0.55) translate(-50,-50)">
-                  <g transform="rotate(45,50,50)">
-                    <path
-                      d="M 56 85 L 56 68 L 60 68 L 60 45 L 75 30 L 75 10 L 58 10 L 58 28 L 42 28 L 42 10 L 25 10 L 25 30 L 40 45 L 40 68 L 44 68 L 44 85 Z"
-                      fill="var(--logo-core-fill)"
-                      stroke="currentColor"
-                      stroke-width="4.5"
-                      stroke-linejoin="round"
-                    />
-                    <rect x="46" y="74" width="3" height="5" fill="var(--surface)" />
-                    <rect x="51" y="74" width="3" height="5" fill="var(--surface)" />
-                    <rect x="48" y="40" width="4" height="24" rx="2" fill="var(--verified)" />
-                  </g>
-                </g>
-              </svg>
+            <span class="brand-mark logo-frame" aria-hidden="true">
+              <img
+                id="basevault-logo"
+                src="/assets/basevault-logo.png"
+                alt=""
+                width="32"
+                height="32"
+              />
             </span>
             <span class="brand-copy">
-              <span class="brand-line">
-                <span class="brand-name">NeuroSync</span>
-                <span class="brand-badge">BaseVault v3.1</span>
-              </span>
-              <span class="brand-sub">Sovereign Secrets &amp; Credential Vault</span>
+              <span class="brand-name">BaseVault</span>
+              <span class="brand-sub">NeuroSync SovereignOS v1.0</span>
             </span>
           </div>
-          <span id="topbar-scope-pill" class="scope-pill hidden">
-            <span class="scope-pill-label">Scope</span>
-            <strong id="topbar-scope-name">Global</strong>
-          </span>
         </div>
+
+        <div id="shell-tabs" class="topbar-center hidden" role="tablist" aria-label="BaseVault workspace view">
+          <div class="shell-tray">
+            <button
+              id="tab-dashboard"
+              class="shell-tab active"
+              type="button"
+              role="tab"
+              aria-selected="true"
+              aria-controls="tab-panel-dashboard"
+              data-shell-tab="dashboard"
+            >
+              Dashboard
+            </button>
+            <button
+              id="tab-setup"
+              class="shell-tab"
+              type="button"
+              role="tab"
+              aria-selected="false"
+              aria-controls="tab-panel-setup"
+              data-shell-tab="setup"
+            >
+              Set-up
+            </button>
+          </div>
+        </div>
+
         <div class="topbar-actions">
-          <button id="theme-toggle" class="button ghost icon-button" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">
+          <div id="density-toggle" class="shell-tray compact hidden" role="group" aria-label="Detail density">
+            <button
+              id="density-dev"
+              class="shell-tab active"
+              type="button"
+              aria-pressed="true"
+              data-density-mode="dev"
+            >
+              Dev
+            </button>
+            <button
+              id="density-simple"
+              class="shell-tab"
+              type="button"
+              aria-pressed="false"
+              data-density-mode="simple"
+            >
+              Simple
+            </button>
+          </div>
+          <button
+            id="theme-toggle"
+            class="button ghost theme-toggle-btn"
+            type="button"
+            aria-label="Toggle dark mode"
+            title="Toggle color theme"
+          >
+            <svg class="theme-icon theme-icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="4" />
+              <line x1="12" y1="2" x2="12" y2="5" />
+              <line x1="12" y1="19" x2="12" y2="22" />
+              <line x1="4.93" y1="4.93" x2="7.05" y2="7.05" />
+              <line x1="16.95" y1="16.95" x2="19.07" y2="19.07" />
+              <line x1="2" y1="12" x2="5" y2="12" />
+              <line x1="19" y1="12" x2="22" y2="12" />
+              <line x1="4.93" y1="19.07" x2="7.05" y2="16.95" />
+              <line x1="16.95" y1="7.05" x2="19.07" y2="4.93" />
+            </svg>
+            <svg class="theme-icon theme-icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+            </svg>
             <span id="theme-toggle-label">Light</span>
           </button>
-          <span id="status-pill" class="status-pill hidden"><span class="dot"></span><span id="status-text">Locked</span></span>
-          <button id="lock-ui-button" class="button ghost hidden" type="button">Lock UI</button>
-          <button id="lock-button" class="button ghost hidden" type="button">Lock Vault</button>
+          <span id="topbar-scope-pill" class="scope-pill hidden">
+            <span class="scope-pill-label">Filter:</span>
+            <strong id="topbar-scope-name">Global</strong>
+          </span>
           <button
             id="toggle-right-pane"
             class="button ghost icon-button pane-toggle hidden"
             type="button"
             aria-controls="right-pane"
             aria-expanded="true"
-            aria-label="Toggle inspector pane"
-            title="Toggle inspector pane (])"
+            aria-label="Toggle context pane"
+            title="Toggle context pane (])"
           >
             <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <rect x="3" y="4" width="18" height="16" rx="2" />
@@ -137,13 +183,22 @@
         </section>
 
         <section id="unlock-screen" class="screen auth-screen hidden">
-          <div class="auth-card">
-            <div class="eyebrow" id="unlock-eyebrow">NeuroSync BaseVault · Locked</div>
+          <div class="auth-card unlock-card">
+            <div class="unlock-brand">
+              <span class="unlock-logo logo-frame" aria-hidden="true">
+                <img src="/assets/basevault-logo.png" alt="" width="38" height="38" />
+              </span>
+            </div>
+            <div class="unlock-state-row">
+              <span id="unlock-eyebrow" class="unlock-state-badge is-danger">Vault Locked</span>
+            </div>
             <h1 id="unlock-title">Unlock your vault</h1>
-            <p class="muted">The key stays in the daemon's memory and is never written to disk.</p>
+            <p id="unlock-subtitle" class="muted">
+              Daemon master key is wiped from RAM. Authorized agents are paused until you unlock.
+            </p>
             <p id="unlock-reauth-note" class="hint center hidden">
               Your browser session timed out. Agents keep working in the background — re-enter your
-              key code to edit secrets here.
+              credential to edit secrets here.
             </p>
 
             <div class="segmented" id="unlock-methods" role="tablist" aria-label="Unlock method">
@@ -172,9 +227,12 @@
                 </div>
               </div>
               <p id="unlock-error" class="error hidden" role="alert"></p>
-              <button id="unlock-submit" class="button primary wide" type="submit">Unlock</button>
+              <button id="unlock-submit" class="button primary wide" type="submit">Unlock Vault</button>
             </form>
-            <p class="hint center">Asks for your credential again when the <span id="lock-timeout-label">10 minutes</span> window from your last verification expires. Activity does not extend it.</p>
+            <p class="hint center">
+              Asks for your credential again when the <span id="lock-timeout-label">10 minutes</span> window from your last verification expires. Activity does not extend it.
+            </p>
+            <p class="unlock-posture-footer">AES-256-GCM · Key resides in daemon RAM only · Local loopback</p>
           </div>
         </section>
 
@@ -211,131 +269,314 @@
           data-right-collapsed="false"
           data-drawer-left="closed"
           data-drawer-right="closed"
+          data-density="dev"
+          data-active-tab="dashboard"
         >
           <div id="pane-backdrop" class="pane-backdrop hidden" aria-hidden="true"></div>
 
-          <aside id="left-pane" class="cockpit-pane left-pane" aria-label="BaseVault controls">
-            <div class="pane-section pane-section-first">
-              <div class="sidebar-heading">Scopes</div>
-              <button id="scope-global" class="scope-item active" type="button">
-                <span class="scope-symbol" aria-hidden="true">◎</span>
-                <span class="scope-name">Global</span>
-                <span id="global-count" class="count">0</span>
-              </button>
-              <div id="project-list" class="project-list"></div>
-              <button id="new-project" class="button secondary wide" type="button">+ New project</button>
-            </div>
-
-            <div class="pane-section agents-section">
-              <div class="sidebar-heading-row">
-                <span class="sidebar-heading">Agent Access</span>
-                <span id="active-agents-count" class="count badge-muted">0 active</span>
+          <aside id="left-pane" class="cockpit-pane left-pane" aria-label="SovereignOS modules">
+            <div class="pane-inner">
+              <div class="pane-heading-row pane-sticky-header">
+                <span class="sidebar-heading">Modules</span>
+                <span class="pane-meta-pill">8 slots</span>
               </div>
-              <div class="split-lock-status">
-                <span class="split-lock-dot" aria-hidden="true"></span>
-                <span>Token-scoped, active until vault lock</span>
+              <div class="module-list" role="navigation" aria-label="SovereignOS modules">
+                <div class="module-slot is-inert" data-module="sovereignos" aria-disabled="true">
+                  <span class="module-squircle" aria-hidden="true">OS</span>
+                  <span class="module-slot-copy">
+                    <span class="module-slot-name">SovereignOS</span>
+                    <span class="module-slot-sub">Shell core · standby</span>
+                  </span>
+                  <span class="module-dot" aria-hidden="true"></span>
+                </div>
+                <div class="module-slot is-inert" data-module="coreexec" aria-disabled="true">
+                  <span class="module-squircle" aria-hidden="true">CE</span>
+                  <span class="module-slot-copy">
+                    <span class="module-slot-name">CoreExec</span>
+                    <span class="module-slot-sub">Task runner · standby</span>
+                  </span>
+                  <span class="module-dot" aria-hidden="true"></span>
+                </div>
+                <button
+                  type="button"
+                  class="module-slot is-active"
+                  data-module="basevault"
+                  aria-current="page"
+                >
+                  <span class="module-squircle logo-frame" aria-hidden="true">
+                    <img src="/assets/basevault-logo.png" alt="" width="22" height="22" />
+                  </span>
+                  <span class="module-slot-copy">
+                    <span class="module-slot-name">BaseVault</span>
+                    <span class="module-slot-sub">Secrets &amp; Credentials</span>
+                  </span>
+                  <span class="module-dot" aria-hidden="true"></span>
+                </button>
+                <div class="module-slot is-inert" data-module="portgrid" aria-disabled="true">
+                  <span class="module-squircle" aria-hidden="true">PG</span>
+                  <span class="module-slot-copy">
+                    <span class="module-slot-name">PortGrid</span>
+                    <span class="module-slot-sub">Tunnel map · standby</span>
+                  </span>
+                  <span class="module-dot" aria-hidden="true"></span>
+                </div>
+                <div class="module-slot is-inert" data-module="routeswitch" aria-disabled="true">
+                  <span class="module-squircle" aria-hidden="true">RS</span>
+                  <span class="module-slot-copy">
+                    <span class="module-slot-name">RouteSwitch</span>
+                    <span class="module-slot-sub">Edge router · standby</span>
+                  </span>
+                  <span class="module-dot" aria-hidden="true"></span>
+                </div>
+                <div class="module-slot is-inert" data-module="scopelogic" aria-disabled="true">
+                  <span class="module-squircle" aria-hidden="true">SL</span>
+                  <span class="module-slot-copy">
+                    <span class="module-slot-name">ScopeLogic</span>
+                    <span class="module-slot-sub">Policy rules · standby</span>
+                  </span>
+                  <span class="module-dot" aria-hidden="true"></span>
+                </div>
+                <div class="module-slot is-inert" data-module="scoutdaemon" aria-disabled="true">
+                  <span class="module-squircle" aria-hidden="true">SD</span>
+                  <span class="module-slot-copy">
+                    <span class="module-slot-name">ScoutDaemon</span>
+                    <span class="module-slot-sub">Watcher · standby</span>
+                  </span>
+                  <span class="module-dot" aria-hidden="true"></span>
+                </div>
+                <div class="module-slot is-inert" data-module="cerebro" aria-disabled="true">
+                  <span class="module-squircle" aria-hidden="true">CB</span>
+                  <span class="module-slot-copy">
+                    <span class="module-slot-name">Cerebro</span>
+                    <span class="module-slot-sub">Memory graph · standby</span>
+                  </span>
+                  <span class="module-dot" aria-hidden="true"></span>
+                </div>
               </div>
-              <p class="hint">
-                Each agent token is scoped to approved projects and can always read Global
-                secrets.
-              </p>
-              <button id="manage-agents" class="button secondary wide" type="button">
-                Manage Agents
-              </button>
-            </div>
-
-            <div class="pane-section">
-              <div class="sidebar-heading">Vault Security</div>
-              <div id="active-methods-list" class="method-chips" aria-label="Active unlock methods"></div>
-              <p class="hint">Change the passphrase or recovery key code. Secrets stay encrypted.</p>
-              <button id="change-credential" class="button secondary wide" type="button">
-                Change Credential
-              </button>
-            </div>
-
-            <p class="hint pane-note">
-              Management actions require a fresh credential check. Agents keep working until you
-              lock the vault.
-            </p>
-            <div class="sidebar-footer">
-              <span class="dot"></span>
-              <span>RAM-only key · Panes <kbd>[</kbd> <kbd>]</kbd></span>
+              <div class="sidebar-footer">
+                <span class="dot" aria-hidden="true"></span>
+                <span>RAM-only key · Panes <kbd>[</kbd> <kbd>]</kbd></span>
+              </div>
             </div>
           </aside>
 
-          <section id="center-pane" class="vault-main" aria-label="Secrets workspace">
-            <div class="vault-header">
-              <div>
-                <div id="vault-eyebrow" class="eyebrow">Global scope</div>
-                <h1 id="vault-title">Global</h1>
-                <p id="vault-subtitle" class="muted">Secrets here are available to every project.</p>
+          <section id="center-pane" class="vault-main" aria-label="BaseVault center stage">
+            <div class="status-strip" aria-label="Vault status and lock controls">
+              <div class="status-strip-left">
+                <span id="status-pill" class="status-pill is-unlocked">
+                  <span class="dot" aria-hidden="true"></span>
+                  <span id="status-text">Unlocked</span>
+                </span>
+                <button
+                  id="status-needs-secret"
+                  class="status-needs-secret hidden"
+                  type="button"
+                  title="Jump to all scaffolded secrets needing a value"
+                >
+                  <span class="dot" aria-hidden="true"></span>
+                  <span id="status-needs-secret-text">Needs Secret</span>
+                </button>
+                <span class="status-strip-note">Master key in daemon RAM only</span>
               </div>
-              <div class="vault-header-actions">
-                <button id="rename-project" class="button ghost hidden" type="button">Rename</button>
-                <button id="delete-project" class="button ghost danger hidden" type="button">Delete</button>
-                <button id="new-secret" class="button primary" type="button">+ New Secret</button>
+              <div class="status-strip-right">
+                <button id="lock-ui-button" class="button ghost mini" type="button">Lock UI</button>
+                <button id="lock-button" class="button ghost danger mini" type="button">Lock Vault</button>
               </div>
             </div>
-            <div class="vault-toolbar">
-              <label class="search-field">
-                <span class="search-icon" aria-hidden="true">⌕</span>
-                <input
-                  id="secret-search"
-                  type="search"
-                  placeholder="Filter secrets by name…"
-                  autocomplete="off"
-                  spellcheck="false"
-                  aria-label="Filter secrets by name"
-                />
-              </label>
-              <span id="secret-visible-count" class="toolbar-meta"></span>
-            </div>
-            <div id="secret-list" class="secret-list"></div>
-          </section>
 
-          <aside id="right-pane" class="cockpit-pane right-pane" aria-label="Live BaseVault Inspector">
-            <section id="inspector-posture" class="pane-section pane-section-first">
-              <div class="sidebar-heading-row">
-                <span class="sidebar-heading">Cryptographic Posture</span>
-                <span id="posture-mac-badge" class="badge badge-verified">v2 · metaMac Verified</span>
+            <div id="tab-panel-dashboard" class="tab-panel" role="tabpanel" aria-labelledby="tab-dashboard">
+              <div class="vault-header">
+                <div>
+                  <div id="vault-eyebrow" class="eyebrow">Global scope</div>
+                  <h1 id="vault-title">Global</h1>
+                  <p id="vault-subtitle" class="muted">Secrets here are available to every project.</p>
+                </div>
+                <div class="vault-header-actions">
+                  <button id="rename-project" class="button ghost hidden" type="button">Rename</button>
+                  <button id="delete-project" class="button ghost danger hidden" type="button">Delete</button>
+                  <button id="new-secret" class="button primary" type="button">+ New Secret</button>
+                </div>
               </div>
-              <dl class="posture-grid">
-                <div class="posture-row">
-                  <dt>Cipher</dt>
-                  <dd id="posture-cipher">AES-256-GCM</dd>
-                </div>
-                <div class="posture-row">
-                  <dt>Metadata MAC</dt>
-                  <dd id="posture-mac">HMAC-SHA256</dd>
-                </div>
-                <div class="posture-row">
-                  <dt>Master key</dt>
-                  <dd id="posture-key">Daemon RAM only</dd>
-                </div>
-                <div class="posture-row">
-                  <dt>UI step-up</dt>
-                  <dd id="posture-stepup">10 minutes</dd>
-                </div>
-              </dl>
-            </section>
 
-            <section id="inspector-secret" class="pane-section">
-              <div class="sidebar-heading-row">
-                <span id="inspector-secret-heading" class="sidebar-heading">Harness Connect</span>
-                <button id="inspector-clear-secret" class="button ghost mini hidden" type="button">
-                  Clear
+              <div class="vault-toolbar">
+                <label class="search-field">
+                  <span class="search-icon" aria-hidden="true">⌕</span>
+                  <input
+                    id="secret-search"
+                    type="search"
+                    placeholder="Filter secrets by name…"
+                    autocomplete="off"
+                    spellcheck="false"
+                    aria-label="Filter secrets by name"
+                  />
+                </label>
+                <span id="secret-visible-count" class="toolbar-meta"></span>
+              </div>
+
+              <div id="secret-queue-filters" class="queue-filter-bar" role="tablist" aria-label="Filter secrets by status">
+                <button
+                  id="filter-all"
+                  class="queue-filter-pill active"
+                  type="button"
+                  role="tab"
+                  aria-selected="true"
+                  data-queue-filter="all"
+                >
+                  All (<span id="filter-count-all">0</span>)
+                </button>
+                <button
+                  id="filter-pending"
+                  class="queue-filter-pill"
+                  type="button"
+                  role="tab"
+                  aria-selected="false"
+                  data-queue-filter="pending"
+                >
+                  Needs Secret (<span id="filter-count-pending">0</span> total)
+                </button>
+                <button
+                  id="filter-ready"
+                  class="queue-filter-pill"
+                  type="button"
+                  role="tab"
+                  aria-selected="false"
+                  data-queue-filter="ready"
+                >
+                  Ready (<span id="filter-count-ready">0</span>)
                 </button>
               </div>
-              <div id="inspector-secret-body" class="inspector-body"></div>
-            </section>
+              <p id="pending-queue-banner" class="pending-queue-banner hidden" role="status"></p>
 
-            <section id="inspector-audit" class="pane-section audit-section">
-              <div class="sidebar-heading-row">
-                <span class="sidebar-heading">Recent Audit</span>
-                <button id="audit-refresh" class="button ghost mini" type="button">Refresh</button>
+              <div id="secret-list" class="secret-list"></div>
+
+              <div class="dashboard-lower-band">
+                <section id="inspector-secret" class="cockpit-card" aria-label="Origin Allowlist">
+                  <div class="sidebar-heading-row">
+                    <span id="inspector-secret-heading" class="section-title-gold">Origin Allowlist</span>
+                  </div>
+                  <div id="inspector-secret-body" class="inspector-body"></div>
+                </section>
+
+                <section id="inspector-posture" class="cockpit-card dev-only" aria-label="Cryptographic Posture">
+                  <div class="sidebar-heading-row">
+                    <span class="section-title-gold">Cryptographic Posture</span>
+                    <span id="posture-mac-badge" class="badge badge-verified">v2 · metaMac Verified</span>
+                  </div>
+                  <dl class="posture-grid">
+                    <div class="posture-row">
+                      <dt>Cipher</dt>
+                      <dd id="posture-cipher">AES-256-GCM</dd>
+                    </div>
+                    <div class="posture-row">
+                      <dt>Metadata MAC</dt>
+                      <dd id="posture-mac">HMAC-SHA256</dd>
+                    </div>
+                    <div class="posture-row">
+                      <dt>Master key</dt>
+                      <dd id="posture-key">Daemon RAM only</dd>
+                    </div>
+                    <div class="posture-row">
+                      <dt>UI step-up</dt>
+                      <dd id="posture-stepup">10 minutes</dd>
+                    </div>
+                  </dl>
+                </section>
+
+                <section id="inspector-audit" class="cockpit-card dev-only" aria-label="Recent Audit">
+                  <div class="sidebar-heading-row">
+                    <span class="section-title-gold">Recent Audit</span>
+                    <button id="audit-refresh" class="button ghost mini" type="button">Refresh</button>
+                  </div>
+                  <div id="inspector-audit-list" class="audit-feed" aria-live="polite"></div>
+                </section>
               </div>
-              <div id="inspector-audit-list" class="audit-feed" aria-live="polite"></div>
-            </section>
+            </div>
+
+            <div id="tab-panel-setup" class="tab-panel setup-stack hidden" role="tabpanel" aria-labelledby="tab-setup">
+              <div class="vault-header">
+                <div>
+                  <div class="eyebrow">Vault-wide configuration</div>
+                  <h1>Set-up &amp; Agent Access</h1>
+                  <p class="muted">Issue scoped agent tokens, connect local coding harnesses, and manage unlock credentials.</p>
+                </div>
+              </div>
+
+              <section class="cockpit-card" aria-label="Agent Access">
+                <div class="sidebar-heading-row">
+                  <div class="status-strip-left">
+                    <span class="section-title-gold">Agent Access</span>
+                    <span id="active-agents-count" class="count">0 active</span>
+                  </div>
+                  <div class="status-strip-right">
+                    <button id="manage-agents" class="button ghost mini" type="button">Manage Agents</button>
+                    <button id="setup-issue-agent" class="button primary mini" type="button">+ Issue token</button>
+                  </div>
+                </div>
+                <div class="split-lock-status">
+                  <span class="split-lock-dot" aria-hidden="true"></span>
+                  <span>Token-scoped, active until vault lock</span>
+                </div>
+                <p class="hint">
+                  Each agent token is scoped to approved projects and stays active across UI lock timeouts until you lock the vault.
+                </p>
+                <div id="setup-agents-list" class="agents-list setup-agents-grid" aria-live="polite"></div>
+              </section>
+
+              <section class="cockpit-card" aria-label="Harness Connect">
+                <div class="sidebar-heading-row">
+                  <span class="section-title-gold">Harness Connect</span>
+                  <span class="pane-meta-pill">13 harnesses</span>
+                </div>
+                <p class="hint">
+                  Pick a coding harness below and run the command in a local terminal. It prompts with hidden input so your token stays out of shell history.
+                </p>
+                <div id="setup-harness-chips" class="harness-chips" role="group" aria-label="Supported coding harnesses"></div>
+                <div class="terminal-command-bar">
+                  <code class="terminal-command-code">
+                    <span class="terminal-prompt" aria-hidden="true">$</span><span id="setup-connect-command">Secrets connect opencode</span>
+                  </code>
+                  <button id="setup-connect-copy" class="button secondary mini" type="button">Copy</button>
+                </div>
+              </section>
+
+              <section class="cockpit-card" aria-label="Vault Security">
+                <div class="sidebar-heading-row">
+                  <span class="section-title-gold">Vault Security</span>
+                </div>
+                <div id="active-methods-list" class="method-chips" aria-label="Active unlock methods"></div>
+                <p class="hint">
+                  Master key resides in daemon RAM only. Rotate your passphrase or recovery key code below without re-creating secrets.
+                </p>
+                <div>
+                  <button id="change-credential" class="button secondary" type="button">Change Credential</button>
+                </div>
+              </section>
+            </div>
+          </section>
+
+          <aside id="right-pane" class="cockpit-pane right-pane" aria-label="Context and scopes">
+            <div class="pane-inner">
+              <div class="pane-heading-row pane-sticky-header">
+                <span class="sidebar-heading">Context · Scopes</span>
+                <span class="pane-meta-pill">Filter</span>
+              </div>
+              <p id="setup-scope-ignored-banner" class="scope-ignored-banner hidden">
+                Scope filter ignored on Set-up — controls apply vault-wide.
+              </p>
+              <div id="scopes-list-wrap" class="scopes-list-wrap">
+                <button id="scope-global" class="scope-item active" type="button">
+                  <span class="scope-symbol" aria-hidden="true">◎</span>
+                  <span class="scope-name">Global</span>
+                  <span id="global-pending-dot" class="scope-pending-dot hidden" aria-hidden="true"></span>
+                  <span id="global-count" class="count">0</span>
+                </button>
+                <div id="project-list" class="project-list"></div>
+              </div>
+              <button id="new-project" class="button secondary wide" type="button">+ New project</button>
+              <div class="sidebar-footer">
+                <span>Active filter: <strong id="right-rail-active-filter">Global</strong></span>
+              </div>
+            </div>
           </aside>
         </section>
       </main>
@@ -624,13 +865,42 @@
       <dialog id="secret-dialog" class="dialog">
         <form id="secret-form" novalidate>
           <div class="dialog-heading">
+            <div id="secret-dialog-badges" class="dialog-badges hidden">
+              <span class="badge badge-pending">Needs Secret</span>
+              <span id="secret-dialog-scope-badge" class="badge"></span>
+            </div>
             <h2 id="secret-dialog-title">New secret</h2>
             <p class="muted" id="secret-dialog-subtitle">Encrypted on save.</p>
           </div>
-          <label class="field">
-            <span>Name</span>
-            <input id="secret-name" type="text" maxlength="128" autocomplete="off" spellcheck="false" placeholder="Cloudflare_API_key" />
-          </label>
+          <div id="secret-scaffold-summary" class="scaffold-summary hidden">
+            <div class="scaffold-summary-row">
+              <span class="scaffold-summary-label">Name</span>
+              <code id="secret-scaffold-name" class="scaffold-summary-code"></code>
+            </div>
+            <div class="scaffold-summary-row">
+              <span class="scaffold-summary-label">Scope</span>
+              <span id="secret-scaffold-scope" class="scaffold-summary-val"></span>
+            </div>
+            <p id="secret-scaffold-note" class="scaffold-summary-note hidden"></p>
+            <div id="secret-scaffold-origins-block" class="scaffold-summary-origins">
+              <span class="scaffold-summary-label">Pre-configured allowed origins</span>
+              <ul id="secret-scaffold-origins" class="scaffold-origin-chips"></ul>
+            </div>
+            <button
+              id="secret-edit-meta-toggle"
+              class="text-button"
+              type="button"
+              aria-expanded="false"
+            >
+              Edit metadata &amp; origins
+            </button>
+          </div>
+          <div id="secret-name-wrap">
+            <label class="field">
+              <span>Name</span>
+              <input id="secret-name" type="text" maxlength="128" autocomplete="off" spellcheck="false" placeholder="Cloudflare_API_key" />
+            </label>
+          </div>
           <label class="field">
             <span>Value</span>
             <div class="secret-mask-wrap">
@@ -638,22 +908,24 @@
               <textarea id="secret-value" rows="5" class="masked" autocomplete="off" spellcheck="false"></textarea>
             </div>
           </label>
-          <p class="hint">Revealing later requires confirming your passphrase or key code, and the value is shown only for a short countdown.</p>
+          <p id="secret-value-hint" class="hint">Revealing later requires confirming your passphrase or key code, and the value is shown only for a short countdown.</p>
           <button id="secret-value-toggle" class="text-button" type="button">Show value</button>
-          <label class="field">
-            <span>Project</span>
-            <select id="secret-project"></select>
-          </label>
-          <label class="field">
-            <span>Allowed API origins</span>
-            <textarea id="secret-allowed-origins" rows="3" autocomplete="off" spellcheck="false" placeholder="https://api.example.com"></textarea>
-          </label>
-          <div class="origin-preset-row">
-            <select id="origin-preset" aria-label="Add a known provider origin">
-              <option value="">Add a known provider…</option>
-            </select>
+          <div id="secret-scope-origins-wrap">
+            <label class="field">
+              <span>Project</span>
+              <select id="secret-project"></select>
+            </label>
+            <label class="field">
+              <span>Allowed API origins</span>
+              <textarea id="secret-allowed-origins" rows="3" autocomplete="off" spellcheck="false" placeholder="https://api.example.com"></textarea>
+            </label>
+            <div class="origin-preset-row">
+              <select id="origin-preset" aria-label="Add a known provider origin">
+                <option value="">Add a known provider…</option>
+              </select>
+            </div>
+            <p class="hint">One exact origin per line. The daemon can only send this secret to these origins. Example: https://api.stripe.com. No wildcards.</p>
           </div>
-          <p class="hint">One exact origin per line. The daemon can only send this secret to these origins. Example: https://api.stripe.com. No wildcards.</p>
           <p id="secret-error" class="error hidden" role="alert"></p>
           <div class="dialog-actions">
             <button id="secret-cancel" class="button ghost" type="button">Cancel</button>

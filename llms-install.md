@@ -13,7 +13,8 @@ agent context.
 
 - Runtime: Node.js 24 or newer, no dependencies
 - Vault file: encrypted with AES-256-GCM, schema v2
-- MCP tools: `vault_status`, `list_secrets`, `use_secret_http`, `git_clone`, `lock_vault`
+- MCP tools (6): `vault_status`, `list_secrets`, `scaffold_secret`, `use_secret_http`, `git_clone`, `lock_vault`
+  (`scaffold_secret` creates project-scoped metadata-only `Needs Secret` placeholders — never accepts secret values, refuses `Global` scope and overwrites — for the human to fill in the web UI)
 
 ## Requirements
 

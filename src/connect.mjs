@@ -702,6 +702,7 @@ export function verifyMcpServer({
             'git_clone',
             'list_secrets',
             'lock_vault',
+            'scaffold_secret',
             'use_secret_http',
             'vault_status',
           ];

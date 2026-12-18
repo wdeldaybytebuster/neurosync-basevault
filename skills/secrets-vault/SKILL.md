@@ -1,6 +1,6 @@
 ---
 name: secrets-vault
-description: Use the local Secrets vault MCP server (NeuroSync BaseVault) to reach credentialed APIs and clone private repositories without ever seeing the secret value. Activate when a task needs a token, API key, OAuth refresh credential, password, private git clone, or when the user mentions BaseVault, Secrets, vault_status, list_secrets, use_secret_http, git_clone, lock_vault, or an sva_ agent token. NOT for storing new secrets (the human does that in the web UI), reading .env files, or modifying BaseVault when working in another repo.
+description: Use the local Secrets vault MCP server (NeuroSync BaseVault) to reach credentialed APIs and clone private repositories without ever seeing the secret value. Activate when a task needs a token, API key, OAuth refresh credential, password, private git clone, or when the user mentions BaseVault, Secrets, vault_status, list_secrets, scaffold_secret, use_secret_http, git_clone, lock_vault, or an sva_ agent token. NOT for passing plaintext secret values (the human supplies them in the web UI), reading .env files, or modifying BaseVault when working in another repo.
 ---
 
 # Secrets Vault (NeuroSync BaseVault)
@@ -166,6 +166,23 @@ Rules enforced by the daemon:
 - `username` defaults to `x-access-token`; `branch` and `depth` (1–5000) are optional.
 - Redirects are disabled, git config stays clean, and push/fetch tools do not exist.
 
+### `scaffold_secret`
+
+Request a missing project-scoped credential (`Needs Secret`) without touching any secret value:
+
+```json
+{
+  "project": "acme-api",
+  "secret_name": "acme_webhook_secret",
+  "allowed_origins": ["https://hooks.example.com"],
+  "note": "Incoming webhook verification key"
+}
+```
+
+- Strictly scoped to an approved project (`Global` is refused with `403`).
+- Metadata-only: never pass a secret value; refuses overwriting any existing secret (`409`).
+- Once scaffolded, ask the human to supply the value in BaseVault's **Needs Secret** queue and wait until promoted (`Ready`).
+
 ### `lock_vault`
 
 Immediately locks the shared vault and wipes the daemon master key. Call only when the human explicitly asks; it blocks all agents until unlocked again.
@@ -182,7 +199,8 @@ Read the error code/message and stop at the matching row. Never retry blindly in
 | `AGENT_UNAUTHORIZED` (401) | Agent token missing, wrong, or revoked. | Ask the human to issue a new token and run `Secrets connect <harness>` (using the hidden prompt). |
 | `PROJECT_NOT_ALLOWED` (403) | Agent token is not scoped to that project. | Call `vault_status` and use an approved project, or ask the human to add the project in **Agents**. |
 | `DESTINATION_NOT_ALLOWED` (403) / `is not allowed for that destination` | At least one referenced secret does not allowlist the target origin. (Note `localhost` vs `127.0.0.1` are distinct origins.) | Give the human the exact `scheme://host[:port]` to add in the web UI, then stop until confirmed. |
-| `NOT_FOUND` (404) | Secret or project does not exist in project/Global scope. | Call `list_secrets`, list existing names, and ask the human to add or rename it. |
+| `NOT_FOUND` (404) | Secret or project does not exist in project/Global scope. | Call `list_secrets`, list existing names, and ask the human to add or rename it (or `scaffold_secret` in an approved project). |
+| `SECRET_PENDING` (409) | Secret is scaffolded (`Needs Secret`) and has no value yet. | Ask the human to enter the value via **Add Secret** in BaseVault, then wait until confirmed. |
 | `UNRESOLVED_PLACEHOLDER` / `MALFORMED_TEMPLATE` (400) | Unmatched, unclosed, nested, or unused `{{placeholder}}` in `body_template`. | Fix `body_template` and `secrets` so every declared placeholder matches 1:1. |
 | `INVALID_CONTENT_TYPE` / `UNSUPPORTED_CONTENT_TYPE` / `INVALID_JSON_TEMPLATE` (400) | Missing/duplicate `Content-Type`, non-UTF-8 media type, or unquoted/invalid JSON template. | Provide one UTF-8 `application/x-www-form-urlencoded` or `application/json` `Content-Type` header and valid quoted JSON strings. |
 | `TOO_MANY_SECRETS` (400) | Request exceeded 16 unique secrets. | Split calls or consolidate credentials within 16 per request. |

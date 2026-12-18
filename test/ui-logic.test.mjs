@@ -6,29 +6,39 @@ import test from 'node:test';
 import { HARNESS_IDS, parseConnectArgs } from '../src/connect.mjs';
 import {
   CONNECT_HARNESSES,
+  DENSITY_STORAGE_KEY,
   GENERIC_FORMATS,
   PANE_STORAGE_KEY,
   agentStatus,
   agentStatusLabel,
+  buildDeleteProjectMessage,
   connectCommand,
   connectHarnessLabel,
+  countScopeFilterBuckets,
   countdownLabel,
   countdownRemainingMs,
   defaultProjectForDialog,
   filterSecrets,
+  filterSecretsByQueue,
   formatAuditEvent,
   formatCountdown,
   formatLastUsed,
   formatUsedLabel,
   isCountdownExpired,
+  isPendingSecret,
   isSessionLoss,
   maskSecretPreview,
+  normalizeQueueFilter,
+  normalizeShellTab,
+  parseDensityMode,
   parsePaneState,
   resolveConnectHarnessId,
+  selectUnlockCopy,
   selfSetupPrompt,
   serializePaneState,
   shellQuote,
   shouldHandlePaneShortcut,
+  summarizePendingSecrets,
   tokenIdPrefix,
 } from '../public/lib.js';
 
@@ -411,4 +421,171 @@ test('public/styles.css themes native scrollbars and syncs layout to the topbar 
   assert.match(css, /top: calc\(var\(--topbar-h\) \+ 20px\)/);
   assert.match(css, /top: var\(--topbar-h\);/);
   assert.match(css, /max-height: 132px;\s*overflow-y: auto;/);
+});
+
+test('shell tab, density mode, and scaffold audit label helpers behave cleanly', () => {
+  assert.equal(DENSITY_STORAGE_KEY, 'neurosync.basevault.density');
+  assert.equal(normalizeShellTab('setup'), 'setup');
+  assert.equal(normalizeShellTab('dashboard'), 'dashboard');
+  assert.equal(normalizeShellTab('other'), 'dashboard');
+  assert.equal(normalizeShellTab(null), 'dashboard');
+
+  assert.equal(parseDensityMode('simple'), 'simple');
+  assert.equal(parseDensityMode('dev'), 'dev');
+  assert.equal(parseDensityMode(null), 'dev');
+  assert.equal(parseDensityMode('unknown'), 'dev');
+
+  const scaffolded = formatAuditEvent({ event: 'mcp_scaffold', name: 'API_KEY', project: 'Alpha' });
+  assert.equal(scaffolded.label, 'MCP scaffolded secret');
+  assert.equal(scaffolded.tone, 'warn');
+  assert.match(scaffolded.detail, /API_KEY/);
+  assert.match(scaffolded.detail, /Alpha/);
+});
+
+test('summarizePendingSecrets and countScopeFilterBuckets track cross-scope totals and project dots', () => {
+  const secrets = [
+    { id: '1', name: 'DEMO_WEBHOOK_SECRET', projectId: null, status: 'pending' },
+    { id: '2', name: 'EXAMPLE_API_KEY', projectId: null, status: 'ready' },
+    { id: '3', name: 'STAGING_OAUTH_KEY', projectId: 'proj-a', status: 'pending' },
+    { id: '4', name: 'ALPHA_TOKEN', projectId: 'proj-a', status: 'ready' },
+    { id: '5', name: 'SANDBOX_SIGNING_KEY', projectId: 'proj-b', status: 'pending' },
+    { id: '6', name: 'CLIENT_DEMO_KEY', projectId: 'proj-c', status: 'ready' },
+  ];
+
+  const globalSummary = summarizePendingSecrets(secrets, 'global');
+  assert.equal(globalSummary.totalPending, 3);
+  assert.equal(globalSummary.inScopePending, 1);
+  assert.deepEqual([...globalSummary.pendingProjectIds].sort(), ['global', 'proj-a', 'proj-b']);
+
+  const alphaSummary = summarizePendingSecrets(secrets, 'proj-a');
+  assert.equal(alphaSummary.totalPending, 3);
+  assert.equal(alphaSummary.inScopePending, 2);
+
+  assert.deepEqual(countScopeFilterBuckets(secrets, 'global'), {
+    all: 2,
+    pendingTotal: 3,
+    ready: 1,
+  });
+  assert.deepEqual(countScopeFilterBuckets(secrets, 'proj-a'), {
+    all: 4,
+    pendingTotal: 3,
+    ready: 2,
+  });
+  assert.deepEqual(countScopeFilterBuckets(secrets, 'proj-c'), {
+    all: 3,
+    pendingTotal: 3,
+    ready: 2,
+  });
+});
+
+test('filterSecretsByQueue handles All, cross-scope Needs Secret, Ready, and deterministic sorting', () => {
+  const projects = [
+    { id: 'proj-a', name: 'Alpha App' },
+    { id: 'proj-b', name: 'Beta Site' },
+  ];
+  const secrets = [
+    { id: '4', name: 'ZEBRA_KEY', projectId: null, status: 'ready' },
+    { id: '1', name: 'DEMO_WEBHOOK', projectId: null, status: 'pending' },
+    { id: '3', name: 'SANDBOX_KEY', projectId: 'proj-b', status: 'pending' },
+    { id: '2', name: 'ALPHA_OAUTH', projectId: 'proj-a', status: 'pending' },
+    { id: '5', name: 'BETA_READY', projectId: 'proj-b', status: 'ready' },
+  ];
+
+  assert.equal(isPendingSecret(secrets[1]), true);
+  assert.equal(isPendingSecret(secrets[0]), false);
+  assert.equal(normalizeQueueFilter('pending'), 'pending');
+  assert.equal(normalizeQueueFilter('ready'), 'ready');
+  assert.equal(normalizeQueueFilter('other'), 'all');
+
+  const globalAll = filterSecretsByQueue(secrets, {
+    selectedProjectId: 'global',
+    queueFilter: 'all',
+    projects,
+  });
+  assert.deepEqual(
+    globalAll.map((s) => s.name),
+    ['DEMO_WEBHOOK', 'ZEBRA_KEY'],
+  );
+
+  const crossPending = filterSecretsByQueue(secrets, {
+    selectedProjectId: 'global',
+    queueFilter: 'pending',
+    projects,
+  });
+  assert.deepEqual(
+    crossPending.map((s) => s.name),
+    ['DEMO_WEBHOOK', 'ALPHA_OAUTH', 'SANDBOX_KEY'],
+  );
+
+  const filteredPending = filterSecretsByQueue(secrets, {
+    selectedProjectId: 'global',
+    queueFilter: 'pending',
+    query: 'oauth',
+    projects,
+  });
+  assert.deepEqual(
+    filteredPending.map((s) => s.name),
+    ['ALPHA_OAUTH'],
+  );
+
+  const betaReady = filterSecretsByQueue(secrets, {
+    selectedProjectId: 'proj-b',
+    queueFilter: 'ready',
+    projects,
+  });
+  assert.deepEqual(
+    betaReady.map((s) => s.name),
+    ['BETA_READY', 'ZEBRA_KEY'],
+  );
+});
+
+test('buildDeleteProjectMessage warns cleanly for empty, ready-only, pending-only, and mixed projects', () => {
+  const emptyMsg = buildDeleteProjectMessage('Demo', { readyCount: 0, pendingCount: 0 });
+  assert.match(emptyMsg, /empty and will be removed/i);
+
+  const readyMsg = buildDeleteProjectMessage('Demo', { readyCount: 2, pendingCount: 0 });
+  assert.match(readyMsg, /2 ready secrets/i);
+  assert.match(readyMsg, /Global/i);
+  assert.doesNotMatch(readyMsg, /permanently deleted/);
+
+  const pendingMsg = buildDeleteProjectMessage('Demo', { readyCount: 0, pendingCount: 1 });
+  assert.match(pendingMsg, /1 pending \(Needs Secret\) scaffold will be permanently deleted/);
+  assert.match(pendingMsg, /not move to Global/);
+
+  const mixedMsg = buildDeleteProjectMessage('Demo', { readyCount: 3, pendingCount: 2 });
+  assert.match(mixedMsg, /3 ready secrets move to the Global scope/);
+  assert.match(mixedMsg, /2 pending \(Needs Secret\) scaffolds will be permanently deleted/);
+});
+
+test('selectUnlockCopy toggles cleanly between Vault Locked and UI Session Timed Out', () => {
+  const vaultLocked = selectUnlockCopy({ locked: true, stepUpRequired: true });
+  assert.equal(vaultLocked.state, 'vaultLocked');
+  assert.equal(vaultLocked.badge, 'Vault Locked');
+  assert.equal(vaultLocked.badgeTone, 'danger');
+  assert.equal(vaultLocked.cta, 'Unlock Vault');
+  assert.equal(vaultLocked.reauth, false);
+
+  const timedOut = selectUnlockCopy({ locked: false, stepUpRequired: true });
+  assert.equal(timedOut.state, 'uiTimedOut');
+  assert.equal(timedOut.badge, 'UI Session Timed Out');
+  assert.equal(timedOut.badgeTone, 'warn');
+  assert.equal(timedOut.cta, 'Unlock UI');
+  assert.equal(timedOut.reauth, true);
+});
+
+test('UI templates and DOM scripts remain XSS-safe with zero clear button or unsafe HTML injection', async () => {
+  const app = await fs.readFile(path.join(import.meta.dirname, '..', 'public', 'app.js'), 'utf8');
+  const html = await fs.readFile(path.join(import.meta.dirname, '..', 'public', 'index.html'), 'utf8');
+
+  assert.doesNotMatch(app, /\.innerHTML\s*=/);
+  assert.doesNotMatch(app, /insertAdjacentHTML/);
+  assert.doesNotMatch(app, /inspector-clear-secret/);
+  assert.doesNotMatch(html, /inspector-clear-secret/);
+
+  // Untrusted script-like metadata stays inert literal text in pure helpers.
+  const untrusted = '<script>alert(1)</script><img src=x onerror=alert(2)>';
+  const msg = buildDeleteProjectMessage(untrusted, { readyCount: 1, pendingCount: 1 });
+  assert.ok(msg.includes(untrusted));
+  const audit = formatAuditEvent({ event: 'mcp_scaffold', name: untrusted, agent: untrusted });
+  assert.ok(audit.detail.includes(untrusted));
 });

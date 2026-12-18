@@ -941,3 +941,198 @@ test('R5 & R12: mutations roll back cleanly on persist failure and deleteSecret 
   assert.equal(vault.usage.secrets[existingSecret.id], undefined);
 });
 
+test('pending secrets enforce scaffold invariants, block decrypt/use, survive rotation & project deletion, and promote cleanly', async (t) => {
+  const passphrase = 'pending secret lifecycle passphrase';
+  const { vault, file } = await makeVault(t, { passphrase, keyCode: true });
+  const alpha = await vault.createProject('Alpha');
+  const beta = await vault.createProject('Beta');
+  await vault.createSecret({
+    name: 'READY_ALPHA',
+    value: 'ready-alpha-value',
+    projectId: alpha.id,
+    allowedOrigins: ['https://alpha.example.test'],
+  });
+  await vault.createSecret({
+    name: 'READY_GLOBAL',
+    value: 'ready-global-value',
+    projectId: null,
+  });
+
+  // Global scaffolding is refused.
+  for (const globalScope of [null, undefined, 'global']) {
+    await assert.rejects(
+      vault.scaffoldSecret({ name: 'BAD_GLOBAL', projectName: globalScope }),
+      (error) => error.code === 'PROJECT_NOT_ALLOWED',
+    );
+  }
+
+  // Invalid requestedBy / control characters in note are rejected.
+  await assert.rejects(
+    vault.scaffoldSecret({
+      name: 'BAD_NOTE',
+      projectName: 'Alpha',
+      requestNote: 'line1\nline2',
+    }),
+    (error) => error.code === 'VALIDATION',
+  );
+  await assert.rejects(
+    vault.scaffoldSecret({
+      name: 'BAD_REQUESTER',
+      projectName: 'Alpha',
+      requestedBy: 'a'.repeat(65),
+    }),
+    (error) => error.code === 'VALIDATION',
+  );
+
+  const scaffolded = await vault.scaffoldSecret({
+    name: 'PENDING_STRIPE_KEY',
+    projectName: 'Alpha',
+    allowedOrigins: ['https://api.stripe.com'],
+    requestedBy: 'build-agent',
+    requestNote: 'Needed for billing test',
+  });
+  assert.equal(scaffolded.project, 'Alpha');
+  assert.equal(scaffolded.secret.status, 'pending');
+  assert.equal(scaffolded.secret.requestedBy, 'build-agent');
+  assert.equal(scaffolded.secret.requestNote, 'Needed for billing test');
+
+  // Cannot overwrite either ready or pending secret via scaffoldSecret.
+  await assert.rejects(
+    vault.scaffoldSecret({ name: 'READY_ALPHA', projectName: 'Alpha' }),
+    (error) => error.code === 'CONFLICT',
+  );
+  await assert.rejects(
+    vault.scaffoldSecret({
+      name: 'PENDING_STRIPE_KEY',
+      projectName: 'Alpha',
+      allowedOrigins: ['https://evil.example'],
+    }),
+    (error) => error.code === 'CONFLICT',
+  );
+
+  // Agent listing omits status on ready items and surfaces pending metadata on pending items.
+  assert.deepEqual(vault.listForAgent(null).secrets, [
+    { name: 'READY_GLOBAL', scope: 'global' },
+  ]);
+  assert.deepEqual(vault.listForAgent('Alpha').secrets, [
+    {
+      name: 'PENDING_STRIPE_KEY',
+      scope: 'project',
+      status: 'pending',
+      requestedBy: 'build-agent',
+      requestNote: 'Needed for billing test',
+    },
+    { name: 'READY_ALPHA', scope: 'project' },
+    { name: 'READY_GLOBAL', scope: 'global' },
+  ]);
+
+  // All decrypt/use/reveal paths refuse pending secrets with SECRET_PENDING and keep vault unlocked.
+  assert.throws(
+    () => vault.revealSecretById(scaffolded.secret.id),
+    (error) => error.code === 'SECRET_PENDING',
+  );
+  assert.throws(
+    () => vault.resolveForUse('Alpha', 'PENDING_STRIPE_KEY', 'https://api.stripe.com'),
+    (error) => error.code === 'SECRET_PENDING',
+  );
+  assert.throws(
+    () =>
+      vault.resolveManyForUse(
+        'Alpha',
+        ['READY_ALPHA', 'PENDING_STRIPE_KEY'],
+        'https://alpha.example.test',
+      ),
+    (error) => error.code === 'SECRET_PENDING',
+  );
+  assert.equal(vault.isUnlocked, true);
+  assert.equal(vault.usage.secrets[scaffolded.secret.id], undefined);
+
+  // Master-key rotation skips decrypting pending entries cleanly.
+  const rotated = await vault.rotateCredential({
+    current: { method: 'passphrase', credential: passphrase },
+    next: { method: 'passphrase', passphrase: 'new pending lifecycle passphrase' },
+    rotateMasterKey: true,
+    secondary: { action: 'regenerateRecovery' },
+  });
+  assert.equal(rotated.ok, true);
+  assert.equal(
+    vault.resolveForUse('Alpha', 'READY_ALPHA', 'https://alpha.example.test').value,
+    'ready-alpha-value',
+  );
+  assert.equal(
+    vault.listSecrets().find((item) => item.id === scaffolded.secret.id).status,
+    'pending',
+  );
+
+  // Metadata-only update keeps pending state without touching ciphertext.
+  const metaUpdated = await vault.updateSecret(scaffolded.secret.id, {
+    name: 'PENDING_STRIPE_V2',
+    allowedOrigins: ['https://api.stripe.com', 'https://uploads.stripe.com'],
+  });
+  assert.equal(metaUpdated.status, 'pending');
+  assert.equal(metaUpdated.requestedBy, 'build-agent');
+  assert.deepEqual(metaUpdated.allowedOrigins, [
+    'https://api.stripe.com',
+    'https://uploads.stripe.com',
+  ]);
+
+  // Also test deleting a project containing a pending entry: pending entries inside the
+  // deleted project are removed cleanly rather than crashing or leaking into Global.
+  const betaPending = await vault.scaffoldSecret({
+    name: 'BETA_PENDING',
+    projectName: 'Beta',
+    requestedBy: 'beta-agent',
+  });
+  const betaReady = await vault.createSecret({
+    name: 'BETA_READY',
+    value: 'beta-ready-value',
+    projectId: beta.id,
+    allowedOrigins: ['https://beta.example.test'],
+  });
+  const deletedProject = await vault.deleteProject(beta.id);
+  assert.equal(deletedProject.movedSecrets, 1);
+  assert.equal(deletedProject.deletedPending, 1);
+  assert.equal(vault.listSecrets().some((item) => item.id === betaPending.secret.id), false);
+  assert.equal(
+    vault.listSecrets().find((item) => item.id === betaReady.id).projectId,
+    null,
+  );
+
+  // Persist-failure rollback while promoting pending -> ready leaves zero stale ciphertext keys.
+  const originalPersist = vault._persist.bind(vault);
+  vault._persist = async () => {
+    throw new Error('simulated disk error');
+  };
+  await assert.rejects(
+    vault.updateSecret(scaffolded.secret.id, { value: 'should-roll-back' }),
+    /simulated disk error/,
+  );
+  const rolledBackRecord = vault.data.secrets.find((item) => item.id === scaffolded.secret.id);
+  assert.equal(rolledBackRecord.status, 'pending');
+  assert.equal(rolledBackRecord.ciphertext, undefined);
+  vault._persist = originalPersist;
+
+  // Promoting pending -> ready encrypts, clears request metadata, and allows resolve/reveal.
+  const promoted = await vault.updateSecret(scaffolded.secret.id, {
+    value: 'sk_test_promoted_value',
+  });
+  assert.equal(promoted.status, 'ready');
+  assert.equal(promoted.requestedBy, undefined);
+  assert.equal(promoted.requestNote, undefined);
+  assert.equal(
+    vault.resolveForUse('Alpha', 'PENDING_STRIPE_V2', 'https://api.stripe.com').value,
+    'sk_test_promoted_value',
+  );
+  assert.equal(vault.revealSecretById(scaffolded.secret.id).value, 'sk_test_promoted_value');
+
+  // Re-load from disk with fresh instance confirms everything persisted validly.
+  vault.lock();
+  const reloaded = await Vault.load(file);
+  await reloaded.unlock({ method: 'keycode', credential: rotated.keyCode });
+  assert.equal(
+    reloaded.resolveForUse('Alpha', 'PENDING_STRIPE_V2', 'https://api.stripe.com').value,
+    'sk_test_promoted_value',
+  );
+  await reloaded.flushUsage();
+});
+

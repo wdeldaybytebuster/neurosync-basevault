@@ -177,6 +177,13 @@ Per-harness details and manual entries: [docs/HARNESS-SETUP.md](docs/HARNESS-SET
 vault_status                         -> { vaultExists, locked, projects, ... }
 list_secrets { "project": "acme-api" }
                                      -> [{ name: "acme_github_token", scope: "project" }]
+scaffold_secret {
+  "project": "acme-api",
+  "secret_name": "acme_webhook_secret",
+  "allowed_origins": ["https://hooks.example.com"],
+  "note": "Incoming webhook signing key"
+}
+                                     -> { ok: true, secret: { name, status: "pending", ... } }
 use_secret_http {
   "project": "acme-api",
   "secret_name": "acme_github_token",
@@ -191,6 +198,16 @@ git_clone {
 }
                                      -> { ok: true, destination: "..." }
 ```
+
+BaseVault exposes a 6-tool MCP surface (`vault_status`, `list_secrets`,
+`scaffold_secret`, `use_secret_http`, `git_clone`, `lock_vault`).
+`scaffold_secret` lets an agent request a missing credential cleanly without
+touching plaintext: it creates a **project-scoped, metadata-only `Needs Secret`
+placeholder** (`403` on `Global`, `400` if any value key is sent, `409` on any
+overwrite), surfaces in the UI's cross-scope `Needs Secret` queue, and returns
+`409 SECRET_PENDING` on use/reveal until the human enters the value. Deleting a
+project moves its `ready` secrets to `Global` while permanently removing any
+unpopulated `pending` scaffolds.
 
 `use_secret_http` sends one request to an allowlisted origin. It supports header
 injection (`header_name` defaults to `Authorization`, `value_prefix` defaults to

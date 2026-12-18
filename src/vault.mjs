@@ -36,6 +36,10 @@ const UUID_PATTERN =
 const TOKEN_ID_PATTERN = /^[0-9a-f]{16}$/;
 const USAGE_FLUSH_MS = 60 * 1000;
 const MAX_REQUEST_SECRETS = 16;
+const MAX_REQUEST_BY_CHARS = 64;
+const MAX_REQUEST_NOTE_CHARS = 200;
+const MAX_PENDING_PER_PROJECT = 50;
+const MAX_PENDING_PER_VAULT = 200;
 
 export class VaultError extends Error {
   constructor(code, message, details = null) {
@@ -155,6 +159,37 @@ function validateValue(value) {
   return value;
 }
 
+function validateRequestedBy(value) {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== 'string') {
+    throw new VaultError('VALIDATION', 'requestedBy must be a string.');
+  }
+  const trimmed = value.trim();
+  if (trimmed.length < 1 || trimmed.length > MAX_REQUEST_BY_CHARS) {
+    throw new VaultError('VALIDATION', `requestedBy must be 1-${MAX_REQUEST_BY_CHARS} characters.`);
+  }
+  if (/[\u0000-\u001f\u007f]/.test(trimmed)) {
+    throw new VaultError('VALIDATION', 'requestedBy cannot contain control characters.');
+  }
+  return trimmed;
+}
+
+function validateRequestNote(value) {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== 'string') {
+    throw new VaultError('VALIDATION', 'Note must be a string.');
+  }
+  const trimmed = value.trim();
+  if (trimmed.length === 0) return null;
+  if (trimmed.length > MAX_REQUEST_NOTE_CHARS) {
+    throw new VaultError('VALIDATION', `Note cannot exceed ${MAX_REQUEST_NOTE_CHARS} characters.`);
+  }
+  if (/[\u0000-\u001f\u007f]/.test(trimmed)) {
+    throw new VaultError('VALIDATION', 'Note cannot contain control characters.');
+  }
+  return trimmed;
+}
+
 function isLoopbackHost(hostname) {
   const host = String(hostname).replace(/^\[|\]$/g, '').toLowerCase();
   return host === '127.0.0.1' || host === '::1' || host === 'localhost';
@@ -199,22 +234,30 @@ function sameOrigins(left = [], right = []) {
 }
 
 function publicSecret(secret) {
+  const status = secret.status === 'pending' ? 'pending' : 'ready';
   return {
     id: secret.id,
     name: secret.name,
     projectId: secret.projectId,
     allowedOrigins: Array.isArray(secret.allowedOrigins) ? secret.allowedOrigins : [],
+    status,
+    ...(status === 'pending' && secret.requestedBy ? { requestedBy: secret.requestedBy } : {}),
+    ...(status === 'pending' && secret.requestNote ? { requestNote: secret.requestNote } : {}),
     createdAt: secret.createdAt,
     updatedAt: secret.updatedAt,
   };
 }
 
 function secretMetadata(secret) {
+  const status = secret.status === 'pending' ? 'pending' : 'ready';
   return {
     id: secret.id,
     name: secret.name,
     projectId: secret.projectId,
     allowedOrigins: Array.isArray(secret.allowedOrigins) ? secret.allowedOrigins : [],
+    status,
+    ...(status === 'pending' && secret.requestedBy ? { requestedBy: secret.requestedBy } : {}),
+    ...(status === 'pending' && secret.requestNote ? { requestNote: secret.requestNote } : {}),
     createdAt: secret.createdAt,
     updatedAt: secret.updatedAt,
   };
@@ -265,7 +308,7 @@ function normalizeV1(data, usageSeed) {
   const secrets = data.secrets.map((secret) => {
     const { lastUsedAt, ...rest } = secret;
     if (typeof lastUsedAt === 'string') usageSeed.secrets[secret.id] = lastUsedAt;
-    return rest;
+    return { ...rest, status: 'ready' };
   });
   const agents = Array.isArray(data.agents)
     ? data.agents.map((agent) => {
@@ -301,29 +344,67 @@ function normalizeV2(data, usageSeed) {
   if (!Array.isArray(data.secrets)) corrupt('secrets');
   const ciphertexts = data.secrets;
 
-  const metaIds = meta.secrets.map((item) => (item && typeof item === 'object' ? item.id : null));
+  const metaIds = [];
+  const readyIds = [];
+  const pendingSet = new Set();
+  for (const item of meta.secrets) {
+    const id = item && typeof item === 'object' ? item.id : null;
+    metaIds.push(id);
+    if (item && typeof item === 'object') {
+      if (item.status !== undefined && item.status !== 'ready' && item.status !== 'pending') {
+        corrupt('secret.status');
+      }
+      if (item.status === 'pending') pendingSet.add(id);
+      else readyIds.push(id);
+    } else {
+      readyIds.push(id);
+    }
+  }
   const cipherIds = ciphertexts.map((item) =>
     item && typeof item === 'object' ? item.id : null,
   );
   const metaSet = new Set(metaIds);
+  const readySet = new Set(readyIds);
   const cipherSet = new Set(cipherIds);
   if (metaSet.size !== metaIds.length) corrupt('duplicate metadata id');
   if (cipherSet.size !== cipherIds.length) corrupt('duplicate ciphertext id');
-  if (metaIds.length !== cipherIds.length) corrupt('secret bijection');
-  for (const id of metaSet) {
+  for (const id of pendingSet) {
+    if (cipherSet.has(id)) corrupt('pending secret ciphertext');
+  }
+  if (readyIds.length !== cipherIds.length) corrupt('secret bijection');
+  for (const id of readySet) {
     if (!cipherSet.has(id)) corrupt('secret bijection');
   }
   for (const id of cipherSet) {
-    if (!metaSet.has(id)) corrupt('secret bijection');
+    if (!readySet.has(id)) corrupt('secret bijection');
   }
 
   const cipherById = new Map(ciphertexts.map((item) => [item.id, item]));
   const secrets = meta.secrets.map((item) => {
     const { lastUsedAt, ...rest } = item;
     if (typeof lastUsedAt === 'string') usageSeed.secrets[item.id] = lastUsedAt;
+    if (rest.status === 'pending') {
+      if (
+        rest.v !== undefined ||
+        rest.alg !== undefined ||
+        rest.nonce !== undefined ||
+        rest.ciphertext !== undefined ||
+        rest.tag !== undefined
+      ) {
+        corrupt('pending secret ciphertext');
+      }
+      return { ...rest, status: 'pending' };
+    }
+    if (
+      (rest.requestedBy !== undefined && rest.requestedBy !== null) ||
+      (rest.requestNote !== undefined && rest.requestNote !== null)
+    ) {
+      corrupt('secret.requestMetadata');
+    }
     const ciphertext = cipherById.get(item.id);
     return {
       ...rest,
+      status: 'ready',
       v: ciphertext?.v,
       alg: ciphertext?.alg,
       nonce: ciphertext?.nonce,
@@ -395,17 +476,50 @@ function validateVaultData(data) {
     nameScopes.add(key);
     if (!isIso(secret.createdAt) || !isIso(secret.updatedAt)) corrupt('secret.timestamp');
     const origins = Array.isArray(secret.allowedOrigins) ? secret.allowedOrigins : [];
+    if (secret.status !== 'ready' && secret.status !== 'pending') corrupt('secret.status');
     try {
       validateAllowedOrigins(origins);
     } catch {
       corrupt('secret.allowedOrigins');
     }
-    if (secret.v !== 1 || secret.alg !== 'aes-256-gcm') corrupt('secret.ciphertext');
-    const nonce = Buffer.from(String(secret.nonce ?? ''), 'base64');
-    const tag = Buffer.from(String(secret.tag ?? ''), 'base64');
-    const ciphertext = Buffer.from(String(secret.ciphertext ?? ''), 'base64');
-    if (nonce.length !== 12 || tag.length !== 16 || ciphertext.length === 0) {
-      corrupt('secret.ciphertext');
+    if (secret.status === 'pending') {
+      if (
+        secret.v !== undefined ||
+        secret.alg !== undefined ||
+        secret.nonce !== undefined ||
+        secret.ciphertext !== undefined ||
+        secret.tag !== undefined
+      ) {
+        corrupt('secret.ciphertext');
+      }
+      if (secret.requestedBy !== undefined && secret.requestedBy !== null) {
+        try {
+          validateRequestedBy(secret.requestedBy);
+        } catch {
+          corrupt('secret.requestedBy');
+        }
+      }
+      if (secret.requestNote !== undefined && secret.requestNote !== null) {
+        try {
+          validateRequestNote(secret.requestNote);
+        } catch {
+          corrupt('secret.requestNote');
+        }
+      }
+    } else {
+      if (
+        (secret.requestedBy !== undefined && secret.requestedBy !== null) ||
+        (secret.requestNote !== undefined && secret.requestNote !== null)
+      ) {
+        corrupt('secret.requestMetadata');
+      }
+      if (secret.v !== 1 || secret.alg !== 'aes-256-gcm') corrupt('secret.ciphertext');
+      const nonce = Buffer.from(String(secret.nonce ?? ''), 'base64');
+      const tag = Buffer.from(String(secret.tag ?? ''), 'base64');
+      const ciphertext = Buffer.from(String(secret.ciphertext ?? ''), 'base64');
+      if (nonce.length !== 12 || tag.length !== 16 || ciphertext.length === 0) {
+        corrupt('secret.ciphertext');
+      }
     }
     secretIds.add(secret.id);
   }
@@ -633,7 +747,9 @@ export class Vault {
       wrapped: this.data.wrapped,
       meta,
       metaMac: { alg: 'hmac-sha256', v: 1, mac: metaMac },
-      secrets: this.data.secrets.map(secretCiphertext),
+      secrets: this.data.secrets
+        .filter((secret) => secret.status !== 'pending')
+        .map(secretCiphertext),
     };
   }
 
@@ -967,6 +1083,7 @@ export class Vault {
       // state. The AAD is unchanged, so only the key and nonce differ.
       const nextSecrets = rotateMasterKey
         ? this.data.secrets.map((secret) => {
+            if (secret.status === 'pending') return { ...secret };
             const value = decrypt(oldMasterKey, secret, this._secretAad(secret));
             return { ...secret, ...encrypt(targetMasterKey, value, this._secretAad(secret)) };
           })
@@ -1164,7 +1281,17 @@ export class Vault {
     return encrypt(this.masterKey, value, this._secretAad(secret));
   }
 
+  _assertSecretReady(secret) {
+    if (secret.status === 'pending') {
+      throw new VaultError(
+        'SECRET_PENDING',
+        `Secret "${secret.name}" is pending a value. Add its value in the BaseVault web UI first.`,
+      );
+    }
+  }
+
   _decryptSecret(secret) {
+    this._assertSecretReady(secret);
     try {
       return decrypt(this.masterKey, secret, this._secretAad(secret));
     } catch {
@@ -1389,12 +1516,14 @@ export class Vault {
     if (!project) throw new VaultError('NOT_FOUND', 'Project was not found.');
 
     const affected = this.data.secrets.filter((secret) => secret.projectId === projectId);
+    const affectedReady = affected.filter((secret) => secret.status !== 'pending');
+    const affectedPending = affected.filter((secret) => secret.status === 'pending');
     const globalNames = new Set(
       this.data.secrets
         .filter((secret) => secret.projectId === null)
         .map((secret) => secret.name),
     );
-    const collisions = affected
+    const collisions = affectedReady
       .filter((secret) => globalNames.has(secret.name))
       .map((secret) => secret.name);
 
@@ -1409,9 +1538,10 @@ export class Vault {
     }
 
     // Decrypt and build replacements first so a damaged secret cannot leave
-    // the in-memory vault half-moved.
+    // the in-memory vault half-moved. Pending entries inside a deleted project
+    // are removed cleanly so unpopulated placeholders never leak into Global.
     const taken = new Set(globalNames);
-    const replacements = affected.map((secret) => {
+    const replacements = affectedReady.map((secret) => {
       const value = this._decryptSecret(secret);
       const name = taken.has(secret.name)
         ? this._uniqueGlobalName(secret.name, project.name, taken)
@@ -1426,11 +1556,16 @@ export class Vault {
     const renamed = replacements.filter((item) => item.renamed).length;
 
     const secretBackups = replacements.map(({ secret }) => ({ secret, backup: { ...secret } }));
+    const pendingIds = new Set(affectedPending.map((secret) => secret.id));
+    const previousSecrets = this.data.secrets;
     const previousProjects = this.data.projects;
     const previousAgents = this.data.agents;
     const previousUpdatedAt = this.data.updatedAt;
 
     for (const { secret, replacement } of replacements) Object.assign(secret, replacement);
+    if (pendingIds.size > 0) {
+      this.data.secrets = this.data.secrets.filter((item) => !pendingIds.has(item.id));
+    }
     this.data.projects = this.data.projects.filter((item) => item.id !== projectId);
     // Deleting a project removes its id from every agent record in the same write.
     this.data.agents = this.data.agents.map((agent) => ({
@@ -1443,12 +1578,18 @@ export class Vault {
       await this._persist();
     } catch (error) {
       for (const { secret, backup } of secretBackups) Object.assign(secret, backup);
+      this.data.secrets = previousSecrets;
       this.data.projects = previousProjects;
       this.data.agents = previousAgents;
       this.data.updatedAt = previousUpdatedAt;
       throw error;
     }
-    return { movedSecrets: affected.length, renamed };
+    for (const id of pendingIds) delete this.usage.secrets[id];
+    return {
+      movedSecrets: affectedReady.length,
+      renamed,
+      ...(affectedPending.length > 0 ? { deletedPending: affectedPending.length } : {}),
+    };
   }
 
   async createSecret({ name, value, projectId = null, allowedOrigins = [] }) {
@@ -1466,6 +1607,7 @@ export class Vault {
       name: validName,
       projectId: validProjectId,
       allowedOrigins: validAllowedOrigins,
+      status: 'ready',
       createdAt: nowIso(),
       updatedAt: nowIso(),
     };
@@ -1482,9 +1624,75 @@ export class Vault {
     return publicSecret(secret);
   }
 
+  async scaffoldSecret({
+    name,
+    projectName,
+    allowedOrigins = [],
+    requestedBy = null,
+    requestNote = null,
+  }) {
+    this._assertUnlocked();
+    if (Vault._isGlobalScope(projectName)) {
+      throw new VaultError(
+        'PROJECT_NOT_ALLOWED',
+        'Scaffolding into Global scope is not allowed. Choose an approved project.',
+      );
+    }
+    const project = this._requireProjectByName(projectName);
+    const validName = validateSecretName(name);
+    const validAllowedOrigins = validateAllowedOrigins(allowedOrigins);
+    const validRequestedBy = validateRequestedBy(requestedBy);
+    const validRequestNote = validateRequestNote(requestNote);
+
+    if (this._scopeHasName(validName, project.id)) {
+      throw new VaultError('CONFLICT', `Secret "${validName}" already exists in this scope.`);
+    }
+
+    const totalPending = this.data.secrets.filter((item) => item.status === 'pending').length;
+    if (totalPending >= MAX_PENDING_PER_VAULT) {
+      throw new VaultError(
+        'VALIDATION',
+        `Vault pending-secret queue limit (${MAX_PENDING_PER_VAULT}) reached.`,
+      );
+    }
+    const projectPending = this.data.secrets.filter(
+      (item) => item.projectId === project.id && item.status === 'pending',
+    ).length;
+    if (projectPending >= MAX_PENDING_PER_PROJECT) {
+      throw new VaultError(
+        'VALIDATION',
+        `Project pending-secret queue limit (${MAX_PENDING_PER_PROJECT}) reached.`,
+      );
+    }
+
+    const timestamp = nowIso();
+    const secret = {
+      id: crypto.randomUUID(),
+      name: validName,
+      projectId: project.id,
+      allowedOrigins: validAllowedOrigins,
+      status: 'pending',
+      ...(validRequestedBy ? { requestedBy: validRequestedBy } : {}),
+      ...(validRequestNote ? { requestNote: validRequestNote } : {}),
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    };
+    const previousUpdatedAt = this.data.updatedAt;
+    this.data.secrets.push(secret);
+    try {
+      await this._persist();
+    } catch (error) {
+      this.data.secrets = this.data.secrets.filter((item) => item.id !== secret.id);
+      this.data.updatedAt = previousUpdatedAt;
+      throw error;
+    }
+    return { project: project.name, secret: publicSecret(secret) };
+  }
+
   async updateSecret(id, patch = {}) {
     this._assertUnlocked();
     const secret = this._findSecretById(id);
+    const wasPending = secret.status === 'pending';
 
     const nextName = patch.name !== undefined ? validateSecretName(patch.name) : secret.name;
     const nextProjectId =
@@ -1506,26 +1714,32 @@ export class Vault {
       throw new VaultError('CONFLICT', `Secret "${nextName}" already exists in this scope.`);
     }
 
-    // A name or project change changes the AAD, so it needs a fresh ciphertext.
-    // A destination-only change is plaintext metadata and does not decrypt anything.
+    // A name or project change changes the AAD, so ready entries need fresh
+    // ciphertext. Pending entries have no ciphertext until a value promotes them.
     const nextValue = valueProvided
       ? validateValue(patch.value)
-      : shapeChanged
+      : shapeChanged && !wasPending
         ? this._decryptSecret(secret)
         : null;
+    const secretIndex = this.data.secrets.indexOf(secret);
     const backup = { ...secret };
     const previousUpdatedAt = this.data.updatedAt;
     secret.name = nextName;
     secret.projectId = nextProjectId;
     secret.allowedOrigins = nextAllowedOrigins;
-    if (valueProvided || shapeChanged) {
+    if (valueProvided) {
+      secret.status = 'ready';
+      delete secret.requestedBy;
+      delete secret.requestNote;
+      Object.assign(secret, this._encryptSecret(secret, nextValue));
+    } else if (!wasPending && shapeChanged) {
       Object.assign(secret, this._encryptSecret(secret, nextValue));
     }
     secret.updatedAt = nowIso();
     try {
       await this._persist();
     } catch (error) {
-      Object.assign(secret, backup);
+      this.data.secrets[secretIndex] = backup;
       this.data.updatedAt = previousUpdatedAt;
       throw error;
     }
@@ -1557,6 +1771,7 @@ export class Vault {
   revealSecretById(id) {
     this._assertUnlocked();
     const secret = this._findSecretById(id);
+    this._assertSecretReady(secret);
     const value = this._decryptSecret(secret);
     return { id: secret.id, name: secret.name, projectId: secret.projectId, value };
   }
@@ -1567,6 +1782,7 @@ export class Vault {
   resolveForUse(projectName, secretName, targetOrigin) {
     this._assertUnlocked();
     const { secret, project, scope } = this.resolveSecret(projectName, secretName);
+    this._assertSecretReady(secret);
     const allowedOrigins = Array.isArray(secret.allowedOrigins) ? secret.allowedOrigins : [];
     if (!allowedOrigins.includes(targetOrigin)) {
       throw new VaultError(
@@ -1611,6 +1827,7 @@ export class Vault {
     const resolvedEntries = [];
     for (const secretName of uniqueNames) {
       const { secret, project, scope } = this.resolveSecret(projectName, secretName);
+      this._assertSecretReady(secret);
       const allowedOrigins = Array.isArray(secret.allowedOrigins) ? secret.allowedOrigins : [];
       if (!allowedOrigins.includes(targetOrigin)) {
         throw new VaultError(
@@ -1696,10 +1913,18 @@ export class Vault {
           ? secret.projectId === null
           : secret.projectId === project.id || secret.projectId === null,
       )
-      .map((secret) => ({
-        name: secret.name,
-        scope: secret.projectId === null ? 'global' : 'project',
-      }))
+      .map((secret) => {
+        const entry = {
+          name: secret.name,
+          scope: secret.projectId === null ? 'global' : 'project',
+        };
+        if (secret.status === 'pending') {
+          entry.status = 'pending';
+          if (secret.requestedBy) entry.requestedBy = secret.requestedBy;
+          if (secret.requestNote) entry.requestNote = secret.requestNote;
+        }
+        return entry;
+      })
       .sort((a, b) => a.name.localeCompare(b.name) || a.scope.localeCompare(b.scope));
     return { project: project ? project.name : null, secrets: items };
   }

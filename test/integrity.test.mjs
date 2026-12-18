@@ -368,3 +368,127 @@ test('a corrupt or wrong-version usage.json is ignored rather than fatal', async
     await loaded.flushUsage();
   }
 });
+
+test('legacy v2 vaults without status pass metaMac verification and normalize to ready', async (t) => {
+  const { vault, file, keyCode } = await makeVault(t);
+  await seed(vault);
+  vault.lock();
+
+  // Construct an exact legacy v2 record whose meta.secrets entries have no
+  // `status` property and sign it with metaMac under the real master key.
+  await vault.unlock({ method: 'keycode', credential: keyCode });
+  const record = vault._buildRecord();
+  for (const metaSecret of record.meta.secrets) delete metaSecret.status;
+  const legacySaved = {
+    ...record,
+    metaMac: undefined,
+  };
+  vault.data.secrets.forEach((s) => delete s.status);
+  // Compute MAC over the status-less meta using the existing Vault helpers by
+  // temporarily removing `status` inside a manual copy.
+  const { computeMetaMac, deriveMetaKey, wipe } = await import('../src/crypto.mjs');
+  const metaKey = deriveMetaKey(vault.masterKey, vault.data.vaultId);
+  try {
+    legacySaved.metaMac = {
+      alg: 'hmac-sha256',
+      v: 1,
+      mac: computeMetaMac(metaKey, legacySaved.meta),
+    };
+  } finally {
+    wipe(metaKey);
+  }
+  vault.lock();
+  await writeRecord(file, legacySaved);
+
+  const loaded = await Vault.load(file);
+  assert.equal(loaded.isUnlocked, false);
+  await loaded.unlock({ method: 'keycode', credential: keyCode });
+  const secrets = loaded.listSecrets();
+  assert.equal(secrets.length, 2);
+  assert.ok(secrets.every((item) => item.status === 'ready'));
+  assert.equal(
+    loaded.resolveForUse('Alpha', 'API_KEY', 'https://api.example.test').value,
+    'integrity-value',
+  );
+  await loaded.flushUsage();
+});
+
+test('pending secret round-trips cleanly with metaMac and rejects metadata tamper or ciphertext mismatches', async (t) => {
+  const { vault, file, keyCode } = await makeVault(t);
+  await seed(vault);
+  const scaffolded = await vault.scaffoldSecret({
+    name: 'PENDING_KEY',
+    projectName: 'Alpha',
+    allowedOrigins: ['https://pending.example.test'],
+    requestedBy: 'seed-agent',
+    requestNote: 'Needed for webhook verification',
+  });
+  assert.equal(scaffolded.secret.status, 'pending');
+  vault.lock();
+
+  // On-disk v2 record has metadata for all 3 secrets, ciphertext for only the 2 ready ones.
+  const pristineRecord = await readRecord(file);
+  assert.equal(pristineRecord.meta.secrets.length, 3);
+  assert.equal(pristineRecord.secrets.length, 2);
+  assert.equal(
+    pristineRecord.secrets.some((c) => c.id === scaffolded.secret.id),
+    false,
+  );
+  const pristine = JSON.stringify(pristineRecord);
+
+  // Clean reload + unlock passes metaMac verification.
+  const cleanLoaded = await Vault.load(file);
+  await cleanLoaded.unlock({ method: 'keycode', credential: keyCode });
+  const pending = cleanLoaded.listSecrets().find((item) => item.id === scaffolded.secret.id);
+  assert.equal(pending.status, 'pending');
+  assert.equal(pending.requestedBy, 'seed-agent');
+  assert.equal(pending.requestNote, 'Needed for webhook verification');
+  await cleanLoaded.flushUsage();
+
+  // Tampering pending status, requestedBy, or requestNote fails metaMac on unlock.
+  for (const [label, mutate] of [
+    [
+      'tampered status',
+      (rec) => {
+        rec.meta.secrets[2].status = 'ready';
+        delete rec.meta.secrets[2].requestedBy;
+        delete rec.meta.secrets[2].requestNote;
+        rec.secrets.push({ ...rec.secrets[0], id: rec.meta.secrets[2].id });
+      },
+    ],
+    ['tampered requestedBy', (rec) => { rec.meta.secrets[2].requestedBy = 'evil-agent'; }],
+    ['tampered requestNote', (rec) => { rec.meta.secrets[2].requestNote = 'Send to evil.example'; }],
+  ]) {
+    const rec = JSON.parse(pristine);
+    mutate(rec);
+    await writeRecord(file, rec);
+    const tampered = await Vault.load(file);
+    await assert.rejects(
+      tampered.unlock({ method: 'keycode', credential: keyCode }),
+      (error) => error.code === 'CORRUPT',
+      label,
+    );
+    assert.equal(tampered.isUnlocked, false);
+    await tampered.flushUsage();
+  }
+
+  // Structural corruption cases are caught before unlock.
+  const structuralCases = [
+    ['pending with ciphertext entry', (rec) => rec.secrets.push({ ...rec.secrets[0], id: scaffolded.secret.id })],
+    ['pending with inline ciphertext fields', (rec) => Object.assign(rec.meta.secrets[2], { ciphertext: 'AAAA' })],
+    ['ready stripped ciphertext', (rec) => rec.secrets.pop()],
+    ['ready zero-length ciphertext', (rec) => Object.assign(rec.secrets[0], { ciphertext: '' })],
+    ['ready with requestNote', (rec) => Object.assign(rec.meta.secrets[0], { requestNote: 'forged' })],
+    ['invalid secret status', (rec) => Object.assign(rec.meta.secrets[0], { status: 'archived' })],
+  ];
+  for (const [label, mutate] of structuralCases) {
+    const rec = JSON.parse(pristine);
+    mutate(rec);
+    await writeRecord(file, rec);
+    await assert.rejects(
+      Vault.load(file),
+      (error) => error.code === 'CORRUPT',
+      label,
+    );
+  }
+});
