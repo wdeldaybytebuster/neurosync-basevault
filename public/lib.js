@@ -280,6 +280,15 @@ export function selfSetupPrompt(harness, { format = 'json' } = {}) {
 /* ------------------------------------------------------------------ */
 
 export const PANE_STORAGE_KEY = 'neurosync.basevault.panes';
+export const DENSITY_STORAGE_KEY = 'neurosync.basevault.density';
+
+export function normalizeShellTab(value) {
+  return value === 'setup' ? 'setup' : 'dashboard';
+}
+
+export function parseDensityMode(value) {
+  return value === 'simple' ? 'simple' : 'dev';
+}
 
 export function parsePaneState(raw) {
   if (typeof raw !== 'string' || !raw.trim()) {
@@ -340,6 +349,7 @@ const AUDIT_LABELS = Object.freeze({
   ui_step_up_failed: ['UI verify failed', 'danger'],
   ui_session_lock: ['UI locked', 'neutral'],
   secret_create: ['Secret created', 'ok'],
+  secret_scaffold: ['Secret requested', 'warn'],
   secret_update: ['Secret updated', 'neutral'],
   secret_delete: ['Secret deleted', 'warn'],
   secret_reveal: ['Secret revealed', 'warn'],
@@ -352,6 +362,8 @@ const AUDIT_LABELS = Object.freeze({
   agent_delete: ['Agent deleted', 'warn'],
   credential_rotate: ['Credential rotated', 'warn'],
   mcp_list: ['MCP listed secrets', 'neutral'],
+  mcp_scaffold: ['MCP scaffolded secret', 'warn'],
+  mcp_scaffold_failed: ['MCP scaffold failed', 'danger'],
   mcp_use: ['MCP HTTP call', 'ok'],
   mcp_use_failed: ['MCP HTTP failed', 'danger'],
   mcp_git_clone: ['MCP git clone', 'neutral'],

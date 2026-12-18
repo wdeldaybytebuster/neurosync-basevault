@@ -117,7 +117,7 @@ class HttpError extends Error {
 function securityHeaders() {
   return {
     'Content-Security-Policy':
-      "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+      "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
     'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'no-referrer',
     'Cross-Origin-Opener-Policy': 'same-origin',
@@ -1482,6 +1482,19 @@ export async function startDaemon({
       ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
       ['/lib.js', ['lib.js', 'text/javascript; charset=utf-8']],
       ['/styles.css', ['styles.css', 'text/css; charset=utf-8']],
+      ['/assets/basevault-logo.png', ['assets/basevault-logo.png', 'image/png']],
+      [
+        '/fonts/inter-latin-wght-normal.woff2',
+        ['fonts/inter-latin-wght-normal.woff2', 'font/woff2'],
+      ],
+      [
+        '/fonts/montserrat-latin-wght-normal.woff2',
+        ['fonts/montserrat-latin-wght-normal.woff2', 'font/woff2'],
+      ],
+      [
+        '/fonts/fira-code-latin-wght-normal.woff2',
+        ['fonts/fira-code-latin-wght-normal.woff2', 'font/woff2'],
+      ],
     ]);
     const entry = staticFiles.get(url.pathname);
     if (!entry) {

@@ -1,5 +1,6 @@
 import {
   CONNECT_HARNESSES,
+  DENSITY_STORAGE_KEY,
   ORIGIN_PRESETS,
   PANE_STORAGE_KEY,
   agentStatus,
@@ -14,6 +15,8 @@ import {
   formatUsedLabel,
   isSessionLoss,
   maskSecretPreview,
+  normalizeShellTab,
+  parseDensityMode,
   parsePaneState,
   selfSetupPrompt,
   serializePaneState,
@@ -59,6 +62,9 @@ const state = {
   auditEvents: [],
   panes: { leftCollapsed: false, rightCollapsed: false },
   mobileDrawer: null,
+  activeTab: 'dashboard',
+  density: 'dev',
+  setupHarness: 'opencode',
 };
 
 const SCREENS = [
@@ -107,7 +113,7 @@ async function api(path, { method = 'GET', body, headers: extraHeaders = {} } = 
 /* ------------------------------------------------------------------ */
 
 function isNarrowViewport() {
-  return Boolean(window.matchMedia && window.matchMedia('(max-width: 1080px)').matches);
+  return Boolean(window.matchMedia && window.matchMedia('(max-width: 767px)').matches);
 }
 
 /**
@@ -150,6 +156,103 @@ function savePaneState() {
   } catch {
     // Private browsing or disabled storage keeps pane state in memory.
   }
+}
+
+function loadDensityState() {
+  try {
+    state.density = parseDensityMode(localStorage.getItem(DENSITY_STORAGE_KEY));
+  } catch {
+    state.density = 'dev';
+  }
+}
+
+function saveDensityState() {
+  try {
+    localStorage.setItem(DENSITY_STORAGE_KEY, state.density);
+  } catch {
+    // Private browsing or disabled storage keeps density state in memory.
+  }
+}
+
+function applyDensity() {
+  const screen = $('vault-screen');
+  if (screen) screen.dataset.density = state.density;
+  document.querySelectorAll('[data-density-mode]').forEach((button) => {
+    const active = button.dataset.densityMode === state.density;
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-pressed', String(active));
+  });
+}
+
+function setDensity(mode) {
+  state.density = parseDensityMode(mode);
+  saveDensityState();
+  applyDensity();
+}
+
+function updateTopbarScopePill() {
+  const pill = $('topbar-scope-pill');
+  const label = $('topbar-scope-name');
+  const rightFooter = $('right-rail-active-filter');
+  const project = selectedProject();
+  const scopeLabel = state.activeTab === 'setup' ? '(ignored)' : project ? project.name : 'Global';
+  if (label) label.textContent = scopeLabel;
+  if (rightFooter) rightFooter.textContent = scopeLabel;
+  if (pill) {
+    pill.classList.toggle('is-ignored', state.activeTab === 'setup');
+    pill.classList.toggle('is-project', state.activeTab !== 'setup' && Boolean(project));
+  }
+}
+
+function setActiveTab(tab) {
+  const next = normalizeShellTab(tab);
+  state.activeTab = next;
+  const screen = $('vault-screen');
+  if (screen) screen.dataset.activeTab = next;
+
+  const dashPanel = $('tab-panel-dashboard');
+  const setupPanel = $('tab-panel-setup');
+  if (dashPanel) dashPanel.classList.toggle('hidden', next !== 'dashboard');
+  if (setupPanel) setupPanel.classList.toggle('hidden', next !== 'setup');
+
+  document.querySelectorAll('[data-shell-tab]').forEach((button) => {
+    const active = button.dataset.shellTab === next;
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-selected', String(active));
+  });
+
+  const ignoredBanner = $('setup-scope-ignored-banner');
+  const scopesWrap = $('scopes-list-wrap');
+  if (ignoredBanner) ignoredBanner.classList.toggle('hidden', next !== 'setup');
+  if (scopesWrap) scopesWrap.classList.toggle('is-ignored-on-setup', next === 'setup');
+
+  updateTopbarScopePill();
+  const center = $('center-pane');
+  if (center) center.scrollTop = 0;
+}
+
+function renderSetupHarnessConnect() {
+  const chips = $('setup-harness-chips');
+  const cmdEl = $('setup-connect-command');
+  if (!chips || !cmdEl) return;
+
+  if (!CONNECT_HARNESSES.some((item) => item.id === state.setupHarness)) {
+    state.setupHarness = CONNECT_HARNESSES[0]?.id || 'opencode';
+  }
+
+  chips.replaceChildren();
+  for (const harness of CONNECT_HARNESSES) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'harness-chip';
+    if (harness.id === state.setupHarness) button.classList.add('active');
+    button.dataset.setupHarness = harness.id;
+    button.textContent = harness.label;
+    button.setAttribute('aria-pressed', String(harness.id === state.setupHarness));
+    chips.appendChild(button);
+  }
+
+  cmdEl.textContent = connectCommand(state.setupHarness);
 }
 
 function anyDialogOpen() {
@@ -199,12 +302,16 @@ function showScreen(id) {
   const leftToggle = $('toggle-left-pane');
   const rightToggle = $('toggle-right-pane');
   const scopePill = $('topbar-scope-pill');
+  const shellTabs = $('shell-tabs');
+  const densityToggle = $('density-toggle');
   const inVault = id === 'vault-screen';
 
   if (!inVault && state.mobileDrawer) state.mobileDrawer = null;
   if (leftToggle) leftToggle.classList.toggle('hidden', !inVault);
   if (rightToggle) rightToggle.classList.toggle('hidden', !inVault);
   if (scopePill) scopePill.classList.toggle('hidden', !inVault);
+  if (shellTabs) shellTabs.classList.toggle('hidden', !inVault);
+  if (densityToggle) densityToggle.classList.toggle('hidden', !inVault);
 
   if (id === 'vault-screen' || id === 'keycode-screen') {
     statusPill.classList.remove('hidden');
@@ -655,6 +762,8 @@ function renderVault() {
   renderHeader();
   renderSecrets();
   renderInspector();
+  renderSetupHarnessConnect();
+  setActiveTab(state.activeTab);
 }
 
 function renderSidebar() {
@@ -711,7 +820,7 @@ function renderHeader() {
   const isGlobal = !project;
   $('vault-eyebrow').textContent = isGlobal ? 'Global scope' : 'Project';
   $('vault-title').textContent = isGlobal ? 'Global' : project.name;
-  if ($('topbar-scope-name')) $('topbar-scope-name').textContent = isGlobal ? 'Global' : project.name;
+  updateTopbarScopePill();
   $('rename-project').classList.toggle('hidden', isGlobal);
   $('delete-project').classList.toggle('hidden', isGlobal);
 
@@ -865,39 +974,29 @@ function renderInspectorPosture() {
 function renderInspectorSecret() {
   const body = $('inspector-secret-body');
   const heading = $('inspector-secret-heading');
-  const clearBtn = $('inspector-clear-secret');
   if (!body || !heading) return;
   body.replaceChildren();
+  heading.textContent = 'Origin Allowlist';
 
   const secret = state.inspectedSecretId
     ? state.secrets.find((item) => item.id === state.inspectedSecretId) || null
     : null;
 
   if (!secret) {
-    heading.textContent = 'Harness Connect';
-    if (clearBtn) clearBtn.classList.add('hidden');
-
     const intro = document.createElement('p');
     intro.className = 'hint';
     intro.textContent =
-      'Select any secret card to inspect its exact allowed destination origins, or connect an AI coding harness:';
-
-    const snippet = document.createElement('pre');
-    snippet.className = 'inspector-snippet';
-    snippet.textContent = 'BaseVault connect --list\nBaseVault connect opencode\nSecrets connect claude';
+      'Select any secret row above to inspect its exact allowed destination origins, or open Set-up to connect an AI coding harness.';
 
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'button secondary wide';
-    btn.textContent = 'Issue / Manage Agent Tokens';
-    btn.addEventListener('click', openAgentsPanel);
+    btn.textContent = 'Open Harness Connect (Set-up)';
+    btn.addEventListener('click', () => setActiveTab('setup'));
 
-    body.append(intro, snippet, btn);
+    body.append(intro, btn);
     return;
   }
-
-  heading.textContent = 'Origin Allowlist';
-  if (clearBtn) clearBtn.classList.remove('hidden');
 
   const titleRow = document.createElement('div');
   titleRow.className = 'inspector-title-row';
@@ -2165,10 +2264,33 @@ function wireEvents() {
     state.mobileDrawer = null;
     applyPaneLayout();
   });
-  $('inspector-clear-secret')?.addEventListener('click', () => {
-    state.inspectedSecretId = null;
-    renderSecrets();
-    renderInspectorSecret();
+  document.querySelectorAll('[data-shell-tab]').forEach((button) => {
+    button.addEventListener('click', () => {
+      setActiveTab(button.dataset.shellTab);
+      if (isNarrowViewport() && state.mobileDrawer) {
+        state.mobileDrawer = null;
+        applyPaneLayout();
+      }
+    });
+  });
+  document.querySelectorAll('[data-density-mode]').forEach((button) => {
+    button.addEventListener('click', () => setDensity(button.dataset.densityMode));
+  });
+  $('setup-harness-chips')?.addEventListener('click', (event) => {
+    const button = event.target.closest('button[data-setup-harness]');
+    if (!button) return;
+    state.setupHarness = button.dataset.setupHarness;
+    renderSetupHarnessConnect();
+  });
+  $('setup-connect-copy')?.addEventListener('click', async () => {
+    const text = $('setup-connect-command')?.textContent;
+    if (!text) return;
+    const ok = await copyText(text);
+    toast(
+      ok
+        ? 'Command copied. It prompts with hidden input so no token is saved in shell history.'
+        : 'Could not access the clipboard.',
+    );
   });
   $('audit-refresh')?.addEventListener('click', () => {
     void refreshAudit();
@@ -2197,7 +2319,7 @@ function wireEvents() {
   });
 
   if (window.matchMedia) {
-    const narrowMedia = window.matchMedia('(max-width: 1080px)');
+    const narrowMedia = window.matchMedia('(max-width: 767px)');
     const onResize = () => {
       if (!narrowMedia.matches) state.mobileDrawer = null;
       applyPaneLayout();
@@ -2245,6 +2367,11 @@ function wireEvents() {
 
   $('scope-global').addEventListener('click', () => {
     state.selectedProjectId = 'global';
+    if (state.activeTab !== 'dashboard') state.activeTab = 'dashboard';
+    if (isNarrowViewport()) {
+      state.mobileDrawer = null;
+      applyPaneLayout();
+    }
     renderVault();
   });
 
@@ -2252,6 +2379,11 @@ function wireEvents() {
     const button = event.target.closest('[data-project-id]');
     if (!button) return;
     state.selectedProjectId = button.dataset.projectId;
+    if (state.activeTab !== 'dashboard') state.activeTab = 'dashboard';
+    if (isNarrowViewport()) {
+      state.mobileDrawer = null;
+      applyPaneLayout();
+    }
     renderVault();
   });
 
@@ -2481,7 +2613,9 @@ function wireEvents() {
 }
 
 loadPaneState();
+loadDensityState();
 applyTheme(storedTheme());
+applyDensity();
 watchTopbarHeight();
 wireEvents();
 applyPaneLayout();

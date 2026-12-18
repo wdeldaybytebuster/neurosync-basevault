@@ -2064,3 +2064,44 @@ test('POST /mcp-api/scaffold enforces per-agent sliding rate limit with Retry-Af
   });
   assert.equal(limited.status, 429);
 });
+
+test('serveStatic serves self-hosted fonts and logo under font-src self while blocking traversal', async (t) => {
+  const { daemon } = await makeDaemon(t);
+
+  const root = await fetch(`${daemon.url}/`);
+  assert.equal(root.status, 200);
+  const csp = root.headers.get('content-security-policy') || '';
+  assert.match(csp, /font-src 'self'/);
+  assert.match(csp, /img-src 'self'/);
+
+  const logo = await fetch(`${daemon.url}/assets/basevault-logo.png`);
+  assert.equal(logo.status, 200);
+  assert.equal(logo.headers.get('content-type'), 'image/png');
+  const logoBytes = Buffer.from(await logo.arrayBuffer());
+  assert.deepEqual(
+    [...logoBytes.subarray(0, 8)],
+    [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
+  );
+
+  for (const fontPath of [
+    '/fonts/inter-latin-wght-normal.woff2',
+    '/fonts/montserrat-latin-wght-normal.woff2',
+    '/fonts/fira-code-latin-wght-normal.woff2',
+  ]) {
+    const res = await fetch(`${daemon.url}${fontPath}`);
+    assert.equal(res.status, 200, `${fontPath} should return 200`);
+    assert.equal(res.headers.get('content-type'), 'font/woff2');
+    const bytes = Buffer.from(await res.arrayBuffer());
+    assert.equal(bytes.subarray(0, 4).toString('ascii'), 'wOF2', `${fontPath} must start with wOF2`);
+  }
+
+  for (const blocked of [
+    '/fonts/../package.json',
+    '/assets/../src/vault.mjs',
+    '/fonts/unknown.woff2',
+    '/fonts/LICENSES.txt',
+  ]) {
+    const res = await fetch(`${daemon.url}${blocked}`);
+    assert.equal(res.status, 404, `${blocked} must be rejected`);
+  }
+});

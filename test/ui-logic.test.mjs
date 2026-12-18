@@ -6,6 +6,7 @@ import test from 'node:test';
 import { HARNESS_IDS, parseConnectArgs } from '../src/connect.mjs';
 import {
   CONNECT_HARNESSES,
+  DENSITY_STORAGE_KEY,
   GENERIC_FORMATS,
   PANE_STORAGE_KEY,
   agentStatus,
@@ -23,6 +24,8 @@ import {
   isCountdownExpired,
   isSessionLoss,
   maskSecretPreview,
+  normalizeShellTab,
+  parseDensityMode,
   parsePaneState,
   resolveConnectHarnessId,
   selfSetupPrompt,
@@ -411,4 +414,23 @@ test('public/styles.css themes native scrollbars and syncs layout to the topbar 
   assert.match(css, /top: calc\(var\(--topbar-h\) \+ 20px\)/);
   assert.match(css, /top: var\(--topbar-h\);/);
   assert.match(css, /max-height: 132px;\s*overflow-y: auto;/);
+});
+
+test('shell tab, density mode, and scaffold audit label helpers behave cleanly', () => {
+  assert.equal(DENSITY_STORAGE_KEY, 'neurosync.basevault.density');
+  assert.equal(normalizeShellTab('setup'), 'setup');
+  assert.equal(normalizeShellTab('dashboard'), 'dashboard');
+  assert.equal(normalizeShellTab('other'), 'dashboard');
+  assert.equal(normalizeShellTab(null), 'dashboard');
+
+  assert.equal(parseDensityMode('simple'), 'simple');
+  assert.equal(parseDensityMode('dev'), 'dev');
+  assert.equal(parseDensityMode(null), 'dev');
+  assert.equal(parseDensityMode('unknown'), 'dev');
+
+  const scaffolded = formatAuditEvent({ event: 'mcp_scaffold', name: 'API_KEY', project: 'Alpha' });
+  assert.equal(scaffolded.label, 'MCP scaffolded secret');
+  assert.equal(scaffolded.tone, 'warn');
+  assert.match(scaffolded.detail, /API_KEY/);
+  assert.match(scaffolded.detail, /Alpha/);
 });
