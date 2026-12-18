@@ -183,10 +183,19 @@
         </section>
 
         <section id="unlock-screen" class="screen auth-screen hidden">
-          <div class="auth-card">
-            <div class="eyebrow" id="unlock-eyebrow">NeuroSync BaseVault · Locked</div>
+          <div class="auth-card unlock-card">
+            <div class="unlock-brand">
+              <span class="unlock-logo logo-frame" aria-hidden="true">
+                <img src="/assets/basevault-logo.png" alt="" width="38" height="38" />
+              </span>
+            </div>
+            <div class="unlock-state-row">
+              <span id="unlock-eyebrow" class="unlock-state-badge is-danger">Vault Locked</span>
+            </div>
             <h1 id="unlock-title">Unlock your vault</h1>
-            <p class="muted">The key stays in the daemon's memory and is never written to disk.</p>
+            <p id="unlock-subtitle" class="muted">
+              Daemon master key is wiped from RAM. Authorized agents are paused until you unlock.
+            </p>
             <p id="unlock-reauth-note" class="hint center hidden">
               Your browser session timed out. Agents keep working in the background — re-enter your
               credential to edit secrets here.
@@ -218,11 +227,12 @@
                 </div>
               </div>
               <p id="unlock-error" class="error hidden" role="alert"></p>
-              <button id="unlock-submit" class="button primary wide" type="submit">Unlock</button>
+              <button id="unlock-submit" class="button primary wide" type="submit">Unlock Vault</button>
             </form>
             <p class="hint center">
               Asks for your credential again when the <span id="lock-timeout-label">10 minutes</span> window from your last verification expires. Activity does not extend it.
             </p>
+            <p class="unlock-posture-footer">AES-256-GCM · Key resides in daemon RAM only · Local loopback</p>
           </div>
         </section>
 
@@ -357,6 +367,15 @@
                   <span class="dot" aria-hidden="true"></span>
                   <span id="status-text">Unlocked</span>
                 </span>
+                <button
+                  id="status-needs-secret"
+                  class="status-needs-secret hidden"
+                  type="button"
+                  title="Jump to all scaffolded secrets needing a value"
+                >
+                  <span class="dot" aria-hidden="true"></span>
+                  <span id="status-needs-secret-text">Needs Secret</span>
+                </button>
                 <span class="status-strip-note">Master key in daemon RAM only</span>
               </div>
               <div class="status-strip-right">
@@ -393,6 +412,40 @@
                 </label>
                 <span id="secret-visible-count" class="toolbar-meta"></span>
               </div>
+
+              <div id="secret-queue-filters" class="queue-filter-bar" role="tablist" aria-label="Filter secrets by status">
+                <button
+                  id="filter-all"
+                  class="queue-filter-pill active"
+                  type="button"
+                  role="tab"
+                  aria-selected="true"
+                  data-queue-filter="all"
+                >
+                  All (<span id="filter-count-all">0</span>)
+                </button>
+                <button
+                  id="filter-pending"
+                  class="queue-filter-pill"
+                  type="button"
+                  role="tab"
+                  aria-selected="false"
+                  data-queue-filter="pending"
+                >
+                  Needs Secret (<span id="filter-count-pending">0</span> total)
+                </button>
+                <button
+                  id="filter-ready"
+                  class="queue-filter-pill"
+                  type="button"
+                  role="tab"
+                  aria-selected="false"
+                  data-queue-filter="ready"
+                >
+                  Ready (<span id="filter-count-ready">0</span>)
+                </button>
+              </div>
+              <p id="pending-queue-banner" class="pending-queue-banner hidden" role="status"></p>
 
               <div id="secret-list" class="secret-list"></div>
 
@@ -450,8 +503,14 @@
 
               <section class="cockpit-card" aria-label="Agent Access">
                 <div class="sidebar-heading-row">
-                  <span class="section-title-gold">Agent Access</span>
-                  <span id="active-agents-count" class="count">0 active</span>
+                  <div class="status-strip-left">
+                    <span class="section-title-gold">Agent Access</span>
+                    <span id="active-agents-count" class="count">0 active</span>
+                  </div>
+                  <div class="status-strip-right">
+                    <button id="manage-agents" class="button ghost mini" type="button">Manage Agents</button>
+                    <button id="setup-issue-agent" class="button primary mini" type="button">+ Issue token</button>
+                  </div>
                 </div>
                 <div class="split-lock-status">
                   <span class="split-lock-dot" aria-hidden="true"></span>
@@ -460,9 +519,7 @@
                 <p class="hint">
                   Each agent token is scoped to approved projects and stays active across UI lock timeouts until you lock the vault.
                 </p>
-                <div>
-                  <button id="manage-agents" class="button primary" type="button">Manage Agents</button>
-                </div>
+                <div id="setup-agents-list" class="agents-list setup-agents-grid" aria-live="polite"></div>
               </section>
 
               <section class="cockpit-card" aria-label="Harness Connect">
@@ -510,6 +567,7 @@
                 <button id="scope-global" class="scope-item active" type="button">
                   <span class="scope-symbol" aria-hidden="true">◎</span>
                   <span class="scope-name">Global</span>
+                  <span id="global-pending-dot" class="scope-pending-dot hidden" aria-hidden="true"></span>
                   <span id="global-count" class="count">0</span>
                 </button>
                 <div id="project-list" class="project-list"></div>
@@ -807,13 +865,42 @@
       <dialog id="secret-dialog" class="dialog">
         <form id="secret-form" novalidate>
           <div class="dialog-heading">
+            <div id="secret-dialog-badges" class="dialog-badges hidden">
+              <span class="badge badge-pending">Needs Secret</span>
+              <span id="secret-dialog-scope-badge" class="badge"></span>
+            </div>
             <h2 id="secret-dialog-title">New secret</h2>
             <p class="muted" id="secret-dialog-subtitle">Encrypted on save.</p>
           </div>
-          <label class="field">
-            <span>Name</span>
-            <input id="secret-name" type="text" maxlength="128" autocomplete="off" spellcheck="false" placeholder="Cloudflare_API_key" />
-          </label>
+          <div id="secret-scaffold-summary" class="scaffold-summary hidden">
+            <div class="scaffold-summary-row">
+              <span class="scaffold-summary-label">Name</span>
+              <code id="secret-scaffold-name" class="scaffold-summary-code"></code>
+            </div>
+            <div class="scaffold-summary-row">
+              <span class="scaffold-summary-label">Scope</span>
+              <span id="secret-scaffold-scope" class="scaffold-summary-val"></span>
+            </div>
+            <p id="secret-scaffold-note" class="scaffold-summary-note hidden"></p>
+            <div id="secret-scaffold-origins-block" class="scaffold-summary-origins">
+              <span class="scaffold-summary-label">Pre-configured allowed origins</span>
+              <ul id="secret-scaffold-origins" class="scaffold-origin-chips"></ul>
+            </div>
+            <button
+              id="secret-edit-meta-toggle"
+              class="text-button"
+              type="button"
+              aria-expanded="false"
+            >
+              Edit metadata &amp; origins
+            </button>
+          </div>
+          <div id="secret-name-wrap">
+            <label class="field">
+              <span>Name</span>
+              <input id="secret-name" type="text" maxlength="128" autocomplete="off" spellcheck="false" placeholder="Cloudflare_API_key" />
+            </label>
+          </div>
           <label class="field">
             <span>Value</span>
             <div class="secret-mask-wrap">
@@ -821,22 +908,24 @@
               <textarea id="secret-value" rows="5" class="masked" autocomplete="off" spellcheck="false"></textarea>
             </div>
           </label>
-          <p class="hint">Revealing later requires confirming your passphrase or key code, and the value is shown only for a short countdown.</p>
+          <p id="secret-value-hint" class="hint">Revealing later requires confirming your passphrase or key code, and the value is shown only for a short countdown.</p>
           <button id="secret-value-toggle" class="text-button" type="button">Show value</button>
-          <label class="field">
-            <span>Project</span>
-            <select id="secret-project"></select>
-          </label>
-          <label class="field">
-            <span>Allowed API origins</span>
-            <textarea id="secret-allowed-origins" rows="3" autocomplete="off" spellcheck="false" placeholder="https://api.example.com"></textarea>
-          </label>
-          <div class="origin-preset-row">
-            <select id="origin-preset" aria-label="Add a known provider origin">
-              <option value="">Add a known provider…</option>
-            </select>
+          <div id="secret-scope-origins-wrap">
+            <label class="field">
+              <span>Project</span>
+              <select id="secret-project"></select>
+            </label>
+            <label class="field">
+              <span>Allowed API origins</span>
+              <textarea id="secret-allowed-origins" rows="3" autocomplete="off" spellcheck="false" placeholder="https://api.example.com"></textarea>
+            </label>
+            <div class="origin-preset-row">
+              <select id="origin-preset" aria-label="Add a known provider origin">
+                <option value="">Add a known provider…</option>
+              </select>
+            </div>
+            <p class="hint">One exact origin per line. The daemon can only send this secret to these origins. Example: https://api.stripe.com. No wildcards.</p>
           </div>
-          <p class="hint">One exact origin per line. The daemon can only send this secret to these origins. Example: https://api.stripe.com. No wildcards.</p>
           <p id="secret-error" class="error hidden" role="alert"></p>
           <div class="dialog-actions">
             <button id="secret-cancel" class="button ghost" type="button">Cancel</button>

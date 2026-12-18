@@ -2105,6 +2105,323 @@ dialog.dialog::backdrop {
 }
 
 /* ------------------------------------------------------------------ */
+/* Phase 3: Needs Secret Queue, Dual-State Unlock, Setup Agent Cards  */
+/* ------------------------------------------------------------------ */
+
+.status-needs-secret {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  background: var(--warn-soft);
+  border: 1px solid var(--warn-border);
+  color: var(--warn-ink);
+  transition: border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease;
+}
+
+.status-needs-secret:hover {
+  border-color: var(--gold-frame);
+  box-shadow: var(--gold-halo-soft);
+}
+
+.status-needs-secret.is-active {
+  border: 1.5px solid var(--gold-frame);
+  box-shadow: var(--gold-halo-strong);
+}
+
+.queue-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  width: fit-content;
+  max-width: 100%;
+  border-radius: 8px;
+  background: var(--shell-gunmetal);
+  border: 1px solid var(--shell-divider);
+}
+
+.queue-filter-pill {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--shell-caption);
+  padding: 5px 11px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 16px;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.queue-filter-pill:hover {
+  color: var(--ink);
+  background: var(--surface-tint);
+}
+
+.queue-filter-pill.active {
+  background: var(--surface);
+  color: var(--gold-ink);
+  border: 1.5px solid var(--gold-frame);
+  box-shadow: var(--gold-halo-soft);
+}
+
+.queue-filter-pill.has-pending:not(.active) {
+  color: var(--warn-ink);
+}
+
+.queue-filter-pill.has-pending.active {
+  background: var(--warn-soft);
+  color: var(--warn-ink);
+  border: 1.5px solid var(--warn-border);
+  box-shadow: var(--gold-halo-soft);
+}
+
+.pending-queue-banner {
+  margin: 0;
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: var(--warn-soft);
+  border: 1px solid var(--warn-border);
+  color: var(--warn-ink);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.secret-row.is-pending {
+  border-color: var(--warn-border);
+  background: var(--parchment);
+}
+
+.secret-row.is-pending.is-selected {
+  border: 1.5px solid var(--gold-frame);
+  background: var(--parchment-active);
+}
+
+.badge-pending {
+  background: var(--warn-soft);
+  border-color: var(--warn-border);
+  color: var(--warn-ink);
+}
+
+.secret-request-note {
+  margin-top: 4px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--warn-ink);
+  word-break: break-word;
+}
+
+.scope-pending-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--warn-accent);
+  flex: 0 0 auto;
+}
+
+.dialog-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.scaffold-summary {
+  margin-top: 12px;
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--parchment);
+  border: 1px solid var(--parchment-border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.scaffold-summary-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.scaffold-summary-label {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.scaffold-summary-code {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--gold-ink);
+  word-break: break-word;
+}
+
+.scaffold-summary-val {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.scaffold-summary-note {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--warn-ink);
+  word-break: break-word;
+}
+
+.scaffold-summary-origins {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.scaffold-origin-chips {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.scaffold-origin-chip {
+  padding: 3px 8px;
+  border-radius: 4px;
+  background: var(--surface);
+  border: 1px solid var(--parchment-border);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  word-break: break-all;
+}
+
+.unlock-card {
+  max-width: 472px;
+}
+
+.unlock-brand {
+  display: flex;
+  justify-content: center;
+  margin-bottom: 12px;
+}
+
+.unlock-logo {
+  width: 56px;
+  height: 56px;
+  border-radius: 12px;
+  padding: 7px;
+}
+
+.unlock-state-row {
+  display: flex;
+  justify-content: center;
+  margin-bottom: 8px;
+}
+
+.unlock-state-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.unlock-state-badge.is-danger {
+  background: var(--danger-soft);
+  border: 1px solid var(--danger-border);
+  color: var(--danger-ink);
+}
+
+.unlock-state-badge.is-warn {
+  background: var(--warn-soft);
+  border: 1px solid var(--warn-border);
+  color: var(--warn-ink);
+}
+
+.unlock-card h1,
+.unlock-card #unlock-subtitle {
+  text-align: center;
+}
+
+.unlock-posture-footer {
+  margin: 14px 0 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--shell-border);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: var(--micro-weight);
+  color: var(--muted);
+  text-align: center;
+}
+
+.setup-agents-grid {
+  margin-top: 4px;
+}
+
+.agent-name-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.agent-status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ok-accent);
+  flex: 0 0 auto;
+}
+
+.agent-card.revoked .agent-status-dot {
+  background: var(--danger-accent);
+}
+
+.agent-chips-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.agent-token-chip,
+.agent-project-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: var(--surface);
+  border: 1px solid var(--parchment-border);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.agent-token-chip {
+  color: var(--gold-ink);
+  font-weight: 600;
+}
+
+/* ------------------------------------------------------------------ */
 /* Responsive Breakpoints (<768px Drawers, <640px Compact Chrome)     */
 /* ------------------------------------------------------------------ */
 
@@ -2175,7 +2492,9 @@ dialog.dialog::backdrop {
   .origin-chip,
   .audit-item,
   .terminal-command-bar,
-  .shell-tab {
+  .shell-tab,
+  .status-needs-secret,
+  .queue-filter-pill {
     transition: none !important;
     transform: none !important;
   }

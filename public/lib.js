@@ -406,3 +406,158 @@ export function formatAuditEvent(entry) {
     tone,
   };
 }
+
+/* ------------------------------------------------------------------ */
+/* Needs Secret queue, deleteProject warning, and dual-state unlock     */
+/* ------------------------------------------------------------------ */
+
+export function isPendingSecret(secret) {
+  return secret?.status === 'pending';
+}
+
+export function normalizeQueueFilter(value) {
+  if (value === 'pending' || value === 'ready') return value;
+  return 'all';
+}
+
+function isSecretInActiveScope(secret, selectedProjectId) {
+  if (!secret || typeof secret !== 'object') return false;
+  if (selectedProjectId === undefined || selectedProjectId === null || selectedProjectId === 'global') {
+    return secret.projectId === null || secret.projectId === undefined;
+  }
+  return secret.projectId === selectedProjectId || secret.projectId === null || secret.projectId === undefined;
+}
+
+export function summarizePendingSecrets(secrets, selectedProjectId = 'global') {
+  const list = Array.isArray(secrets) ? secrets : [];
+  let totalPending = 0;
+  let inScopePending = 0;
+  const pendingProjectIds = new Set();
+
+  for (const secret of list) {
+    if (!isPendingSecret(secret)) continue;
+    totalPending += 1;
+    if (isSecretInActiveScope(secret, selectedProjectId)) {
+      inScopePending += 1;
+    }
+    pendingProjectIds.add(secret.projectId ?? 'global');
+  }
+
+  return {
+    totalPending,
+    inScopePending,
+    pendingProjectIds,
+  };
+}
+
+export function countScopeFilterBuckets(secrets, selectedProjectId = 'global') {
+  const list = Array.isArray(secrets) ? secrets : [];
+  let all = 0;
+  let ready = 0;
+  let pendingTotal = 0;
+
+  for (const secret of list) {
+    const pending = isPendingSecret(secret);
+    if (pending) pendingTotal += 1;
+    if (isSecretInActiveScope(secret, selectedProjectId)) {
+      all += 1;
+      if (!pending) ready += 1;
+    }
+  }
+
+  return { all, pendingTotal, ready };
+}
+
+export function filterSecretsByQueue(
+  secrets,
+  { selectedProjectId = 'global', queueFilter = 'all', query = '', projects = [] } = {},
+) {
+  const list = Array.isArray(secrets) ? secrets : [];
+  const mode = normalizeQueueFilter(queueFilter);
+  const projectMap = new Map();
+  for (const project of Array.isArray(projects) ? projects : []) {
+    if (project?.id) projectMap.set(project.id, String(project.name ?? ''));
+  }
+
+  let pool;
+  if (mode === 'pending') {
+    pool = list.filter((secret) => isPendingSecret(secret));
+  } else {
+    pool = list.filter((secret) => {
+      if (!isSecretInActiveScope(secret, selectedProjectId)) return false;
+      if (mode === 'ready' && isPendingSecret(secret)) return false;
+      return true;
+    });
+  }
+
+  const filtered = filterSecrets(pool, query);
+  if (mode === 'pending') {
+    return filtered.sort((a, b) => {
+      const aGlobal = a.projectId == null;
+      const bGlobal = b.projectId == null;
+      if (aGlobal !== bGlobal) return aGlobal ? -1 : 1;
+      if (!aGlobal && !bGlobal) {
+        const aScope = projectMap.get(a.projectId) ?? '';
+        const bScope = projectMap.get(b.projectId) ?? '';
+        const scopeCmp = aScope.localeCompare(bScope);
+        if (scopeCmp !== 0) return scopeCmp;
+      }
+      return String(a.name ?? '').localeCompare(String(b.name ?? ''));
+    });
+  }
+
+  if (mode === 'all') {
+    return filtered.sort((a, b) => {
+      const aPending = isPendingSecret(a);
+      const bPending = isPendingSecret(b);
+      if (aPending !== bPending) return aPending ? -1 : 1;
+      return String(a.name ?? '').localeCompare(String(b.name ?? ''));
+    });
+  }
+
+  return filtered.sort((a, b) => String(a.name ?? '').localeCompare(String(b.name ?? '')));
+}
+
+export function buildDeleteProjectMessage(projectName, { readyCount = 0, pendingCount = 0 } = {}) {
+  const safeName = String(projectName ?? 'Project');
+  const ready = Math.max(0, Number(readyCount) || 0);
+  const pending = Math.max(0, Number(pendingCount) || 0);
+  const readyNoun = ready === 1 ? 'ready secret' : 'ready secrets';
+  const pendingNoun = pending === 1 ? 'pending (Needs Secret) scaffold' : 'pending (Needs Secret) scaffolds';
+
+  if (ready === 0 && pending === 0) {
+    return `The project "${safeName}" is empty and will be removed.`;
+  }
+  if (pending === 0) {
+    return `The project "${safeName}" is removed. Its ${ready} ${readyNoun} ${
+      ready === 1 ? 'is' : 'are'
+    } not deleted — ${ready === 1 ? 'it moves' : 'they move'} to the Global scope and remain available to every project.`;
+  }
+  if (ready === 0) {
+    return `The project "${safeName}" is removed. Its ${pending} ${pendingNoun} will be permanently deleted and will not move to Global.`;
+  }
+  return `The project "${safeName}" is removed. Its ${ready} ${readyNoun} move to the Global scope, while ${pending} ${pendingNoun} will be permanently deleted.`;
+}
+
+export function selectUnlockCopy({ locked = true, stepUpRequired = false } = {}) {
+  if (!locked && stepUpRequired) {
+    return {
+      state: 'uiTimedOut',
+      reauth: true,
+      badge: 'UI Session Timed Out',
+      badgeTone: 'warn',
+      title: 'Session timed out — Confirm it is you',
+      subtitle: 'Your vault remains unlocked for running agents. Re-verify to access the UI.',
+      cta: 'Unlock UI',
+    };
+  }
+  return {
+    state: 'vaultLocked',
+    reauth: false,
+    badge: 'Vault Locked',
+    badgeTone: 'danger',
+    title: 'Unlock your vault',
+    subtitle: 'Daemon master key is wiped from RAM. Authorized agents are paused until you unlock.',
+    cta: 'Unlock Vault',
+  };
+}

@@ -5,22 +5,28 @@ import {
   PANE_STORAGE_KEY,
   agentStatus,
   agentStatusLabel,
+  buildDeleteProjectMessage,
   connectCommand,
+  countScopeFilterBuckets,
   countdownRemainingMs,
   defaultProjectForDialog,
-  filterSecrets,
+  filterSecretsByQueue,
   formatAuditEvent,
   formatCountdown,
   formatLastUsed,
   formatUsedLabel,
+  isPendingSecret,
   isSessionLoss,
   maskSecretPreview,
+  normalizeQueueFilter,
   normalizeShellTab,
   parseDensityMode,
   parsePaneState,
+  selectUnlockCopy,
   selfSetupPrompt,
   serializePaneState,
   shouldHandlePaneShortcut,
+  summarizePendingSecrets,
   tokenIdPrefix,
 } from './lib.js';
 
@@ -65,6 +71,10 @@ const state = {
   activeTab: 'dashboard',
   density: 'dev',
   setupHarness: 'opencode',
+  queueFilter: 'all',
+  secretDialogMode: 'create',
+  secretDialogEditMeta: false,
+  unlockCta: 'Unlock Vault',
 };
 
 const SCREENS = [
@@ -195,13 +205,77 @@ function updateTopbarScopePill() {
   const label = $('topbar-scope-name');
   const rightFooter = $('right-rail-active-filter');
   const project = selectedProject();
-  const scopeLabel = state.activeTab === 'setup' ? '(ignored)' : project ? project.name : 'Global';
+  const { totalPending } = summarizePendingSecrets(state.secrets, state.selectedProjectId);
+  const crossScopePending = state.activeTab === 'dashboard' && state.queueFilter === 'pending';
+  const scopeLabel =
+    state.activeTab === 'setup'
+      ? '(ignored)'
+      : crossScopePending
+        ? `All pending (${totalPending})`
+        : project
+          ? project.name
+          : 'Global';
   if (label) label.textContent = scopeLabel;
   if (rightFooter) rightFooter.textContent = scopeLabel;
   if (pill) {
-    pill.classList.toggle('is-ignored', state.activeTab === 'setup');
-    pill.classList.toggle('is-project', state.activeTab !== 'setup' && Boolean(project));
+    pill.classList.toggle('is-ignored', state.activeTab === 'setup' || crossScopePending);
+    pill.classList.toggle(
+      'is-project',
+      state.activeTab === 'dashboard' && !crossScopePending && Boolean(project),
+    );
   }
+}
+
+function renderQueueChrome() {
+  const { totalPending, inScopePending, pendingProjectIds } = summarizePendingSecrets(
+    state.secrets,
+    state.selectedProjectId,
+  );
+  const { all, pendingTotal, ready } = countScopeFilterBuckets(
+    state.secrets,
+    state.selectedProjectId,
+  );
+
+  const statusBtn = $('status-needs-secret');
+  const statusText = $('status-needs-secret-text');
+  if (statusBtn && statusText) {
+    statusBtn.classList.toggle('hidden', totalPending === 0);
+    statusBtn.classList.toggle(
+      'is-active',
+      state.activeTab === 'dashboard' && state.queueFilter === 'pending',
+    );
+    statusText.textContent =
+      state.activeTab === 'setup'
+        ? `Needs Secret · ${totalPending} total`
+        : `Needs Secret · ${inScopePending} in scope · ${totalPending} total`;
+  }
+
+  if ($('filter-count-all')) $('filter-count-all').textContent = String(all);
+  if ($('filter-count-pending')) $('filter-count-pending').textContent = String(pendingTotal);
+  if ($('filter-count-ready')) $('filter-count-ready').textContent = String(ready);
+
+  const pendingPill = $('filter-pending');
+  if (pendingPill) pendingPill.classList.toggle('has-pending', pendingTotal > 0);
+  document.querySelectorAll('[data-queue-filter]').forEach((button) => {
+    const active = button.dataset.queueFilter === state.queueFilter;
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-selected', String(active));
+  });
+
+  const banner = $('pending-queue-banner');
+  if (banner) {
+    const showBanner = state.queueFilter === 'pending' && totalPending > 0;
+    banner.classList.toggle('hidden', !showBanner);
+    banner.textContent = showBanner
+      ? `Showing all ${totalPending} scaffolded secret${
+          totalPending === 1 ? '' : 's'
+        } across all scopes — add a value to mark Ready.`
+      : '';
+  }
+
+  const globalDot = $('global-pending-dot');
+  if (globalDot) globalDot.classList.toggle('hidden', !pendingProjectIds.has('global'));
+  return pendingProjectIds;
 }
 
 function setActiveTab(tab) {
@@ -226,6 +300,7 @@ function setActiveTab(tab) {
   if (ignoredBanner) ignoredBanner.classList.toggle('hidden', next !== 'setup');
   if (scopesWrap) scopesWrap.classList.toggle('is-ignored-on-setup', next === 'setup');
 
+  renderQueueChrome();
   updateTopbarScopePill();
   const center = $('center-pane');
   if (center) center.scrollTop = 0;
@@ -408,6 +483,9 @@ function clearSensitiveState({ clearClipboard = false } = {}) {
   state.pendingAgentToken = null;
   state.pendingRotationKeyCode = null;
   state.locked = true;
+  state.queueFilter = 'all';
+  state.secretDialogMode = 'create';
+  state.secretDialogEditMeta = false;
   for (const id of [
     'secret-dialog',
     'project-dialog',
@@ -445,9 +523,14 @@ function clearSensitiveState({ clearClipboard = false } = {}) {
   $('secret-list').replaceChildren();
   $('project-list').replaceChildren();
   $('agents-list').replaceChildren();
+  $('setup-agents-list')?.replaceChildren();
+  $('secret-scaffold-origins')?.replaceChildren();
   $('inspector-secret-body')?.replaceChildren();
   $('inspector-audit-list')?.replaceChildren();
   $('active-methods-list')?.replaceChildren();
+  $('status-needs-secret')?.classList.add('hidden');
+  $('pending-queue-banner')?.classList.add('hidden');
+  $('global-pending-dot')?.classList.add('hidden');
   if ($('active-agents-count')) $('active-agents-count').textContent = '0 active';
   $('global-count').textContent = '0';
   $('keycode-value').textContent = '';
@@ -615,11 +698,19 @@ function selectUnlockMethod(method) {
 
 function showUnlock(session) {
   applySession(session);
-  const reauth = Boolean(session?.stepUpRequired) && !session?.locked;
-  state.reauthMode = reauth;
-  $('unlock-eyebrow').textContent = reauth ? 'Session timed out' : 'Locked';
-  $('unlock-title').textContent = reauth ? 'Confirm it is you' : 'Unlock your vault';
-  $('unlock-reauth-note').classList.toggle('hidden', !reauth);
+  const copy = selectUnlockCopy({
+    locked: Boolean(session?.locked),
+    stepUpRequired: Boolean(session?.stepUpRequired),
+  });
+  state.reauthMode = copy.reauth;
+  state.unlockCta = copy.cta;
+  const badgeEl = $('unlock-eyebrow');
+  badgeEl.textContent = copy.badge;
+  badgeEl.classList.toggle('is-danger', copy.badgeTone === 'danger');
+  badgeEl.classList.toggle('is-warn', copy.badgeTone === 'warn');
+  $('unlock-title').textContent = copy.title;
+  if ($('unlock-subtitle')) $('unlock-subtitle').textContent = copy.subtitle;
+  $('unlock-reauth-note').classList.toggle('hidden', !copy.reauth);
   const methods = state.methods.length > 0 ? state.methods : ['passphrase'];
   document.querySelectorAll('[data-unlock-method]').forEach((button) => {
     button.classList.toggle('hidden', !methods.includes(button.dataset.unlockMethod));
@@ -631,7 +722,7 @@ function showUnlock(session) {
   $('unlock-keycode').value = '';
   resetPasswordToggle('unlock-keycode');
   $('unlock-submit').disabled = false;
-  $('unlock-submit').textContent = 'Unlock';
+  $('unlock-submit').textContent = copy.cta;
   showScreen('unlock-screen');
 }
 
@@ -647,7 +738,7 @@ async function submitUnlock(event) {
 
   const button = $('unlock-submit');
   button.disabled = true;
-  button.textContent = 'Unlocking…';
+  button.textContent = state.reauthMode ? 'Verifying…' : 'Unlocking…';
   let rateLimited = false;
   try {
     const result = await api(state.reauthMode ? '/api/step-up' : '/api/unlock', {
@@ -668,10 +759,10 @@ async function submitUnlock(event) {
     rateLimited = error.status === 429;
   } finally {
     button.disabled = false;
-    button.textContent = rateLimited ? 'Too many attempts' : 'Unlock';
+    button.textContent = rateLimited ? 'Too many attempts' : state.unlockCta;
     if (rateLimited) {
       setTimeout(() => {
-        if (button.textContent === 'Too many attempts') button.textContent = 'Unlock';
+        if (button.textContent === 'Too many attempts') button.textContent = state.unlockCta;
       }, 4000);
     }
   }
@@ -762,11 +853,13 @@ function renderVault() {
   renderHeader();
   renderSecrets();
   renderInspector();
+  renderAgents();
   renderSetupHarnessConnect();
   setActiveTab(state.activeTab);
 }
 
 function renderSidebar() {
+  const { pendingProjectIds } = summarizePendingSecrets(state.secrets, state.selectedProjectId);
   const globalCount = state.secrets.filter((secret) => secret.projectId === null).length;
   $('global-count').textContent = String(globalCount);
   $('scope-global').classList.toggle('active', state.selectedProjectId === 'global');
@@ -806,11 +899,20 @@ function renderSidebar() {
     name.className = 'scope-name';
     name.textContent = project.name;
 
+    button.append(symbol, name);
+
+    if (pendingProjectIds.has(project.id)) {
+      const pendingDot = document.createElement('span');
+      pendingDot.className = 'scope-pending-dot';
+      pendingDot.setAttribute('aria-hidden', 'true');
+      button.appendChild(pendingDot);
+    }
+
     const badge = document.createElement('span');
     badge.className = 'count';
     badge.textContent = String(count);
 
-    button.append(symbol, name, badge);
+    button.appendChild(badge);
     list.appendChild(button);
   }
 }
@@ -818,9 +920,24 @@ function renderSidebar() {
 function renderHeader() {
   const project = selectedProject();
   const isGlobal = !project;
+  const crossScopePending = state.queueFilter === 'pending';
+  const { totalPending } = summarizePendingSecrets(state.secrets, state.selectedProjectId);
+
+  updateTopbarScopePill();
+  if (crossScopePending) {
+    $('vault-eyebrow').textContent = 'Cross-scope queue';
+    $('vault-title').textContent = 'All pending (Needs Secret)';
+    $('vault-subtitle').textContent =
+      totalPending === 1
+        ? '1 scaffolded secret awaiting a value across all scopes.'
+        : `${totalPending} scaffolded secrets awaiting a value across all scopes.`;
+    $('rename-project').classList.add('hidden');
+    $('delete-project').classList.add('hidden');
+    return;
+  }
+
   $('vault-eyebrow').textContent = isGlobal ? 'Global scope' : 'Project';
   $('vault-title').textContent = isGlobal ? 'Global' : project.name;
-  updateTopbarScopePill();
   $('rename-project').classList.toggle('hidden', isGlobal);
   $('delete-project').classList.toggle('hidden', isGlobal);
 
@@ -840,16 +957,21 @@ function renderHeader() {
   }
 }
 
+function scopeNameForSecret(secret) {
+  if (!secret?.projectId) return 'Global';
+  return state.projects.find((project) => project.id === secret.projectId)?.name || 'Project';
+}
+
 function renderSecrets() {
   const list = $('secret-list');
   list.replaceChildren();
   const project = selectedProject();
-  const scoped = state.secrets.filter((secret) =>
-    project ? secret.projectId === project.id || secret.projectId === null : secret.projectId === null,
-  );
-  const visible = filterSecrets(scoped, state.search).sort((a, b) =>
-    a.name.localeCompare(b.name),
-  );
+  const visible = filterSecretsByQueue(state.secrets, {
+    selectedProjectId: state.selectedProjectId,
+    queueFilter: state.queueFilter,
+    query: state.search,
+    projects: state.projects,
+  });
   const countEl = $('secret-visible-count');
   if (countEl) countEl.textContent = `${visible.length} shown`;
 
@@ -859,20 +981,40 @@ function renderSecrets() {
     const title = document.createElement('h2');
     const text = document.createElement('p');
     text.className = 'muted';
+    const button = document.createElement('button');
+    button.type = 'button';
+
     if (state.search.trim()) {
       title.textContent = `No secrets match “${state.search.trim()}”`;
-      text.textContent = 'Clear the filter to see every secret in this scope.';
+      text.textContent = 'Clear the filter to see every secret in this view.';
+      button.className = 'button primary';
+      button.dataset.action = 'clear-search';
+      button.textContent = 'Clear filter';
+    } else if (state.queueFilter === 'pending') {
+      title.textContent = 'No secrets currently need values';
+      text.textContent =
+        'All scaffolded requests have been promoted to Ready across every scope.';
+      button.className = 'button secondary';
+      button.dataset.action = 'show-all';
+      button.textContent = 'Show all in scope';
+    } else if (state.queueFilter === 'ready') {
+      title.textContent = project
+        ? `No ready secrets in ${project.name}`
+        : 'No ready global secrets yet';
+      text.textContent = 'Check Needs Secret for pending requests or create a new secret.';
+      button.className = 'button secondary';
+      button.dataset.action = 'show-all';
+      button.textContent = 'Show all in scope';
     } else {
       title.textContent = project ? `No secrets in ${project.name}` : 'No global secrets yet';
       text.textContent = project
         ? 'Create a secret here, or switch to Global to add one available everywhere.'
         : 'Global secrets are available from every project and to MCP agents.';
+      button.className = 'button primary';
+      button.dataset.action = 'new';
+      button.textContent = '+ New secret';
     }
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = 'button primary';
-    button.dataset.action = state.search.trim() ? 'clear-search' : 'new';
-    button.textContent = state.search.trim() ? 'Clear filter' : '+ New secret';
+
     empty.append(title, text, button);
     list.appendChild(empty);
     return;
@@ -885,8 +1027,15 @@ function renderSecrets() {
 
 function renderSecretRow(secret, project) {
   const row = document.createElement('article');
+  const pending = isPendingSecret(secret);
   const selected = secret.id === state.inspectedSecretId;
-  row.className = selected ? 'secret-row is-selected' : 'secret-row';
+  row.className = [
+    'secret-row',
+    pending ? 'is-pending' : '',
+    selected ? 'is-selected' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
   row.dataset.secretId = secret.id;
   row.setAttribute('aria-selected', String(selected));
 
@@ -900,31 +1049,58 @@ function renderSecretRow(secret, project) {
   name.textContent = secret.name;
   nameLine.appendChild(name);
 
-  if (project && secret.projectId === null) {
+  if (pending) {
+    const pendingBadge = document.createElement('span');
+    pendingBadge.className = 'badge badge-pending';
+    pendingBadge.textContent = 'Needs Secret';
+    nameLine.appendChild(pendingBadge);
+  }
+
+  if (state.queueFilter === 'pending' || (project && secret.projectId === null)) {
     const badge = document.createElement('span');
     badge.className = 'badge';
-    badge.textContent = 'Global';
+    badge.textContent = scopeNameForSecret(secret);
     nameLine.appendChild(badge);
   }
 
   const allowedCount = Array.isArray(secret.allowedOrigins) ? secret.allowedOrigins.length : 0;
+  const originLabel = allowedCount
+    ? `${allowedCount} allowed destination${allowedCount === 1 ? '' : 's'}`
+    : 'no allowed destinations';
   const meta = document.createElement('div');
   meta.className = 'secret-meta';
-  meta.textContent = `Updated ${formatDate(secret.updatedAt)} · ${
-    allowedCount
-      ? `${allowedCount} allowed destination${allowedCount === 1 ? '' : 's'}`
-      : 'no allowed destinations'
-  } · ${formatUsedLabel(secret.lastUsedAt)}`;
+  if (pending) {
+    const parts = ['Scaffolded · awaiting value', originLabel];
+    if (secret.requestedBy) parts.push(`Requested by ${secret.requestedBy}`);
+    meta.textContent = parts.join(' · ');
+  } else {
+    meta.textContent = `Updated ${formatDate(secret.updatedAt)} · ${originLabel} · ${formatUsedLabel(
+      secret.lastUsedAt,
+    )}`;
+  }
 
   main.append(nameLine, meta);
+  if (pending && secret.requestNote) {
+    const note = document.createElement('div');
+    note.className = 'secret-request-note';
+    note.textContent = secret.requestNote;
+    main.appendChild(note);
+  }
 
   const actions = document.createElement('div');
   actions.className = 'secret-actions';
-  for (const [action, label, variant] of [
-    ['reveal', 'Reveal', 'secondary'],
-    ['edit', 'Edit', 'ghost'],
-    ['delete', 'Delete', 'danger ghost'],
-  ]) {
+  const buttons = pending
+    ? [
+        ['add-value', 'Add Secret', 'primary'],
+        ['edit', 'Edit', 'ghost'],
+        ['delete', 'Delete', 'danger ghost'],
+      ]
+    : [
+        ['reveal', 'Reveal', 'secondary'],
+        ['edit', 'Edit', 'ghost'],
+        ['delete', 'Delete', 'danger ghost'],
+      ];
+  for (const [action, label, variant] of buttons) {
     const button = document.createElement('button');
     button.type = 'button';
     button.className = `button mini ${variant}`;
@@ -998,25 +1174,43 @@ function renderInspectorSecret() {
     return;
   }
 
+  const pending = isPendingSecret(secret);
   const titleRow = document.createElement('div');
   titleRow.className = 'inspector-title-row';
   const name = document.createElement('span');
   name.className = 'inspector-secret-name';
   name.textContent = secret.name;
 
-  const projectObj = secret.projectId
-    ? state.projects.find((project) => project.id === secret.projectId)
-    : null;
+  const badgeCluster = document.createElement('div');
+  badgeCluster.className = 'status-strip-left';
+  if (pending) {
+    const pendingBadge = document.createElement('span');
+    pendingBadge.className = 'badge badge-pending';
+    pendingBadge.textContent = 'Needs Secret';
+    badgeCluster.appendChild(pendingBadge);
+  }
+
   const scopeBadge = document.createElement('span');
   scopeBadge.className = 'badge';
-  scopeBadge.textContent = projectObj ? projectObj.name : 'Global';
-  titleRow.append(name, scopeBadge);
+  scopeBadge.textContent = scopeNameForSecret(secret);
+  badgeCluster.appendChild(scopeBadge);
+  titleRow.append(name, badgeCluster);
 
   const meta = document.createElement('p');
   meta.className = 'hint';
-  meta.textContent = `Updated ${formatDate(secret.updatedAt)} · ${formatUsedLabel(secret.lastUsedAt)}`;
+  meta.textContent = pending
+    ? secret.requestedBy
+      ? `Scaffolded · awaiting value · Requested by ${secret.requestedBy}`
+      : 'Scaffolded · awaiting value'
+    : `Updated ${formatDate(secret.updatedAt)} · ${formatUsedLabel(secret.lastUsedAt)}`;
 
   body.append(titleRow, meta);
+  if (pending && secret.requestNote) {
+    const noteEl = document.createElement('p');
+    noteEl.className = 'secret-request-note';
+    noteEl.textContent = secret.requestNote;
+    body.appendChild(noteEl);
+  }
 
   const origins = Array.isArray(secret.allowedOrigins) ? secret.allowedOrigins : [];
   if (origins.length === 0) {
@@ -1035,6 +1229,15 @@ function renderInspectorSecret() {
       list.appendChild(item);
     }
     body.appendChild(list);
+  }
+
+  if (pending) {
+    const addBtn = document.createElement('button');
+    addBtn.type = 'button';
+    addBtn.className = 'button primary wide';
+    addBtn.textContent = 'Add Secret';
+    addBtn.addEventListener('click', () => openSecretDialog('add-value', secret));
+    body.appendChild(addBtn);
   }
 
   const editBtn = document.createElement('button');
@@ -1192,30 +1395,121 @@ function resetPasswordToggle(inputId) {
   }
 }
 
+function setSecretMetaVisible(expanded) {
+  state.secretDialogEditMeta = Boolean(expanded);
+  $('secret-name-wrap')?.classList.toggle('hidden', !state.secretDialogEditMeta);
+  $('secret-scope-origins-wrap')?.classList.toggle('hidden', !state.secretDialogEditMeta);
+  const toggleBtn = $('secret-edit-meta-toggle');
+  if (toggleBtn) {
+    toggleBtn.setAttribute('aria-expanded', String(state.secretDialogEditMeta));
+    toggleBtn.textContent = state.secretDialogEditMeta
+      ? 'Hide metadata & origins'
+      : 'Edit metadata & origins';
+  }
+}
+
+function renderScaffoldSummary(secret) {
+  const scopeName = scopeNameForSecret(secret);
+  if ($('secret-dialog-scope-badge')) $('secret-dialog-scope-badge').textContent = scopeName;
+  if ($('secret-scaffold-name')) $('secret-scaffold-name').textContent = secret.name;
+  if ($('secret-scaffold-scope')) $('secret-scaffold-scope').textContent = scopeName;
+
+  const noteEl = $('secret-scaffold-note');
+  if (noteEl) {
+    const parts = [];
+    if (secret.requestedBy) parts.push(`Requested by ${secret.requestedBy}`);
+    if (secret.requestNote) parts.push(secret.requestNote);
+    const text = parts.join(' · ');
+    noteEl.textContent = text;
+    noteEl.classList.toggle('hidden', !text);
+  }
+
+  const originsEl = $('secret-scaffold-origins');
+  if (originsEl) {
+    originsEl.replaceChildren();
+    const origins = Array.isArray(secret.allowedOrigins) ? secret.allowedOrigins : [];
+    if (origins.length === 0) {
+      const empty = document.createElement('li');
+      empty.className = 'scaffold-origin-chip';
+      empty.textContent = 'No origins pre-configured';
+      originsEl.appendChild(empty);
+    } else {
+      for (const origin of origins) {
+        const chip = document.createElement('li');
+        chip.className = 'scaffold-origin-chip';
+        chip.textContent = origin;
+        originsEl.appendChild(chip);
+      }
+    }
+  }
+}
+
 function openSecretDialog(mode, secret = null) {
-  state.editingSecret = mode === 'edit' ? secret : null;
-  $('secret-dialog-title').textContent = mode === 'edit' ? 'Edit secret' : 'New secret';
-  $('secret-dialog-subtitle').textContent =
-    mode === 'edit'
-      ? 'Leave the value blank to keep it. Saved values cannot be viewed.'
-      : 'The value is encrypted on save and cannot be retrieved later.';
+  const addValueMode = mode === 'add-value' && Boolean(secret);
+  const editMode = mode === 'edit' && Boolean(secret);
+  const pendingEdit = editMode && isPendingSecret(secret);
+  state.secretDialogMode = addValueMode ? 'add-value' : editMode ? 'edit' : 'create';
+  state.editingSecret = addValueMode || editMode ? secret : null;
+
+  $('secret-dialog-badges')?.classList.toggle('hidden', !addValueMode && !pendingEdit);
+  $('secret-scaffold-summary')?.classList.toggle('hidden', !addValueMode);
+  if (addValueMode) {
+    renderScaffoldSummary(secret);
+  } else if (pendingEdit && $('secret-dialog-scope-badge')) {
+    $('secret-dialog-scope-badge').textContent = scopeNameForSecret(secret);
+  }
+
+  if (addValueMode) {
+    $('secret-dialog-title').textContent = 'Add secret value';
+    $('secret-dialog-subtitle').textContent =
+      'Provide the credential value to promote this scaffold to Ready.';
+  } else if (pendingEdit) {
+    $('secret-dialog-title').textContent = 'Edit pending scaffold';
+    $('secret-dialog-subtitle').textContent =
+      'Update metadata or origins (keeps Needs Secret), or paste a value to promote it to Ready.';
+  } else if (editMode) {
+    $('secret-dialog-title').textContent = 'Edit secret';
+    $('secret-dialog-subtitle').textContent =
+      'Leave the value blank to keep it. Saved values cannot be viewed.';
+  } else {
+    $('secret-dialog-title').textContent = 'New secret';
+    $('secret-dialog-subtitle').textContent =
+      'The value is encrypted on save and cannot be retrieved later.';
+  }
+
   $('secret-name').value = secret?.name ?? '';
   $('secret-value').value = '';
   $('secret-allowed-origins').value = Array.isArray(secret?.allowedOrigins)
     ? secret.allowedOrigins.join('\n')
     : '';
-  $('secret-value').placeholder =
-    mode === 'edit' ? 'Leave blank to keep the current value' : 'Paste the secret value';
+  $('secret-value').placeholder = addValueMode
+    ? 'Paste the secret value'
+    : pendingEdit
+      ? 'Leave blank to keep pending, or paste value to mark Ready'
+      : editMode
+        ? 'Leave blank to keep the current value'
+        : 'Paste the secret value';
+  if ($('secret-value-hint')) {
+    $('secret-value-hint').textContent = addValueMode
+      ? 'Encrypted locally with AES-256-GCM on save · Promotes status to Ready · Value never shown again without step-up reveal.'
+      : 'Revealing later requires confirming your passphrase or key code, and the value is shown only for a short countdown.';
+  }
+
+  setSecretMetaVisible(!addValueMode);
   resetValueMask();
   populateProjectSelect(
-    defaultProjectForDialog(mode, secret?.projectId ?? null, state.selectedProjectId),
+    defaultProjectForDialog(addValueMode || editMode ? 'edit' : 'create', secret?.projectId ?? null, state.selectedProjectId),
   );
   clearError($('secret-error'));
   $('origin-preset').value = '';
   $('secret-save').disabled = false;
-  $('secret-save').textContent = mode === 'edit' ? 'Save changes' : 'Save secret';
+  $('secret-save').textContent = addValueMode
+    ? 'Save Secret'
+    : editMode
+      ? 'Save changes'
+      : 'Save secret';
   $('secret-dialog').showModal();
-  setTimeout(() => $('secret-name').focus(), 30);
+  setTimeout(() => (addValueMode ? $('secret-value') : $('secret-name')).focus(), 30);
 }
 
 async function submitSecret(event) {
@@ -1229,13 +1523,14 @@ async function submitSecret(event) {
     .split(/\s+/)
     .map((origin) => origin.trim())
     .filter(Boolean);
+  const isAddValue = state.secretDialogMode === 'add-value';
 
   if (!name) {
     showError($('secret-error'), 'Name is required.');
     return;
   }
-  if (!state.editingSecret && !value) {
-    showError($('secret-error'), 'Value is required.');
+  if ((isAddValue || !state.editingSecret) && !value) {
+    showError($('secret-error'), 'Secret value is required.');
     return;
   }
 
@@ -1244,10 +1539,11 @@ async function submitSecret(event) {
   button.textContent = 'Saving…';
   try {
     if (state.editingSecret) {
+      const wasPending = isPendingSecret(state.editingSecret);
       const body = { name, projectId, allowedOrigins };
       if (value.length > 0) body.value = value;
       await api(`/api/secrets/${state.editingSecret.id}/update`, { method: 'POST', body });
-      toast('Secret updated.');
+      toast(wasPending && value.length > 0 ? 'Secret saved and promoted to Ready.' : 'Secret updated.');
     } else {
       await api('/api/secrets', {
         method: 'POST',
@@ -1267,7 +1563,11 @@ async function submitSecret(event) {
     }
   } finally {
     button.disabled = false;
-    button.textContent = state.editingSecret ? 'Save changes' : 'Save secret';
+    button.textContent = isAddValue
+      ? 'Save Secret'
+      : state.editingSecret
+        ? 'Save changes'
+        : 'Save secret';
   }
 }
 
@@ -1503,10 +1803,9 @@ async function loadAgents() {
   }
 }
 
-function renderAgents() {
-  const list = $('agents-list');
+function renderAgentCards(list) {
+  if (!list) return;
   list.replaceChildren();
-  clearError($('agents-error'));
   if (state.agents.length === 0) {
     const empty = document.createElement('div');
     empty.className = 'empty-state compact';
@@ -1522,31 +1821,48 @@ function renderAgents() {
   }
 
   for (const agent of state.agents) {
+    const statusKey = agentStatus(agent);
     const card = document.createElement('article');
-    card.className = `agent-card ${agentStatus(agent)}`;
+    card.className = `agent-card ${statusKey}`;
 
     const head = document.createElement('div');
     head.className = 'agent-card-head';
+    const nameWrap = document.createElement('div');
+    nameWrap.className = 'agent-name-wrap';
+    const dot = document.createElement('span');
+    dot.className = 'agent-status-dot';
+    dot.setAttribute('aria-hidden', 'true');
     const name = document.createElement('span');
     name.className = 'agent-name';
     name.textContent = agent.name;
-    const status = document.createElement('span');
-    status.className = `status-tag ${agentStatus(agent)}`;
-    status.textContent = agentStatusLabel(agent);
-    head.append(name, status);
+    nameWrap.append(dot, name);
 
-    const token = document.createElement('div');
-    token.className = 'agent-meta';
-    token.textContent = `Token ${tokenIdPrefix(agent.tokenId)}…`;
+    const status = document.createElement('span');
+    status.className = `status-tag ${statusKey}`;
+    status.textContent = agentStatusLabel(agent);
+    head.append(nameWrap, status);
+
+    const chipsRow = document.createElement('div');
+    chipsRow.className = 'agent-chips-row';
+    const tokenChip = document.createElement('span');
+    tokenChip.className = 'agent-token-chip';
+    tokenChip.textContent = `${tokenIdPrefix(agent.tokenId)}…`;
+    chipsRow.appendChild(tokenChip);
+
+    const globalChip = document.createElement('span');
+    globalChip.className = 'agent-project-chip';
+    globalChip.textContent = 'Global';
+    chipsRow.appendChild(globalChip);
 
     const projectNames = (agent.projects || [])
       .map((id) => state.projects.find((project) => project.id === id)?.name)
       .filter(Boolean);
-    const projects = document.createElement('div');
-    projects.className = 'agent-meta';
-    projects.textContent = `Projects: ${
-      projectNames.length > 0 ? projectNames.join(', ') : 'Global only'
-    }`;
+    for (const projName of projectNames) {
+      const chip = document.createElement('span');
+      chip.className = 'agent-project-chip';
+      chip.textContent = projName;
+      chipsRow.appendChild(chip);
+    }
 
     const usage = document.createElement('div');
     usage.className = 'agent-meta';
@@ -1559,7 +1875,7 @@ function renderAgents() {
       ['revoke', 'Revoke', 'ghost'],
       ['delete', 'Delete', 'danger ghost'],
     ]) {
-      if (agentStatus(agent) === 'revoked' && action === 'revoke') continue;
+      if (statusKey === 'revoked' && action === 'revoke') continue;
       const button = document.createElement('button');
       button.type = 'button';
       button.className = `button mini ${variant}`;
@@ -1569,9 +1885,15 @@ function renderAgents() {
       actions.appendChild(button);
     }
 
-    card.append(head, token, projects, usage, actions);
+    card.append(head, chipsRow, usage, actions);
     list.appendChild(card);
   }
+}
+
+function renderAgents() {
+  clearError($('agents-error'));
+  renderAgentCards($('agents-list'));
+  renderAgentCards($('setup-agents-list'));
 }
 
 function openAgentDialog(mode, agent = null) {
@@ -2137,10 +2459,12 @@ async function submitProject(event) {
 }
 
 async function deleteProject(project) {
+  const projectSecrets = state.secrets.filter((secret) => secret.projectId === project.id);
+  const pendingCount = projectSecrets.filter((secret) => isPendingSecret(secret)).length;
+  const readyCount = projectSecrets.length - pendingCount;
   const confirmed = await askConfirm({
     title: `Delete project "${project.name}"?`,
-    message:
-      'The project is removed. Its secrets are not deleted — they move to the Global scope and remain available to every project.',
+    message: buildDeleteProjectMessage(project.name, { readyCount, pendingCount }),
     confirmLabel: 'Delete project',
   });
   if (!confirmed) return;
@@ -2175,6 +2499,11 @@ async function deleteProject(project) {
     }
     if (result.renamed > 0) {
       notes.push(`${result.renamed} renamed to avoid a name clash`);
+    }
+    if (result.deletedPending > 0) {
+      notes.push(
+        `${result.deletedPending} pending scaffold${result.deletedPending === 1 ? '' : 's'} deleted`,
+      );
     }
     toast(notes.length > 0 ? `Project deleted; ${notes.join('; ')}.` : 'Project deleted.');
     notifyVaultChanged();
@@ -2292,6 +2621,22 @@ function wireEvents() {
         : 'Could not access the clipboard.',
     );
   });
+  $('status-needs-secret')?.addEventListener('click', () => {
+    state.queueFilter = 'pending';
+    if (state.activeTab !== 'dashboard') {
+      setActiveTab('dashboard');
+    }
+    renderVault();
+  });
+  document.querySelectorAll('[data-queue-filter]').forEach((button) => {
+    button.addEventListener('click', () => {
+      state.queueFilter = normalizeQueueFilter(button.dataset.queueFilter);
+      renderVault();
+    });
+  });
+  $('secret-edit-meta-toggle')?.addEventListener('click', () => {
+    setSecretMetaVisible(!state.secretDialogEditMeta);
+  });
   $('audit-refresh')?.addEventListener('click', () => {
     void refreshAudit();
   });
@@ -2367,6 +2712,7 @@ function wireEvents() {
 
   $('scope-global').addEventListener('click', () => {
     state.selectedProjectId = 'global';
+    state.queueFilter = 'all';
     if (state.activeTab !== 'dashboard') state.activeTab = 'dashboard';
     if (isNarrowViewport()) {
       state.mobileDrawer = null;
@@ -2379,6 +2725,7 @@ function wireEvents() {
     const button = event.target.closest('[data-project-id]');
     if (!button) return;
     state.selectedProjectId = button.dataset.projectId;
+    state.queueFilter = 'all';
     if (state.activeTab !== 'dashboard') state.activeTab = 'dashboard';
     if (isNarrowViewport()) {
       state.mobileDrawer = null;
@@ -2455,10 +2802,18 @@ function wireEvents() {
       renderSecrets();
       return;
     }
+    if (action === 'show-all') {
+      state.queueFilter = 'all';
+      renderVault();
+      return;
+    }
     const secret = state.secrets.find((item) => item.id === button.dataset.id);
     if (!secret) return;
-    if (action === 'reveal') openStepUpDialog(secret);
-    else if (action === 'edit') openSecretDialog('edit', secret);
+    if (action === 'add-value') openSecretDialog('add-value', secret);
+    else if (action === 'reveal') {
+      if (isPendingSecret(secret)) openSecretDialog('add-value', secret);
+      else openStepUpDialog(secret);
+    } else if (action === 'edit') openSecretDialog('edit', secret);
     else if (action === 'delete') deleteSecret(secret);
   });
 
@@ -2522,11 +2877,12 @@ function wireEvents() {
   $('rotate-keycode-dialog').addEventListener('close', clearRotationKeyCode);
 
   $('manage-agents').addEventListener('click', openAgentsPanel);
+  $('setup-issue-agent')?.addEventListener('click', () => openAgentDialog('create'));
   $('agents-close').addEventListener('click', () => $('agents-dialog').close());
   $('agents-issue').addEventListener('click', () => openAgentDialog('create'));
   $('agent-form').addEventListener('submit', submitAgent);
   $('agent-cancel').addEventListener('click', () => $('agent-dialog').close());
-  $('agents-list').addEventListener('click', (event) => {
+  const handleAgentListClick = (event) => {
     const button = event.target.closest('button[data-agent-action]');
     if (!button) return;
     const agent = state.agents.find((item) => item.id === button.dataset.agentId);
@@ -2535,7 +2891,9 @@ function wireEvents() {
     if (action === 'update') openAgentDialog('update', agent);
     else if (action === 'revoke') revokeAgent(agent);
     else if (action === 'delete') deleteAgent(agent);
-  });
+  };
+  $('agents-list').addEventListener('click', handleAgentListClick);
+  $('setup-agents-list')?.addEventListener('click', handleAgentListClick);
 
   $('agent-token-copy').addEventListener('click', async () => {
     if (!state.pendingAgentToken) return;
