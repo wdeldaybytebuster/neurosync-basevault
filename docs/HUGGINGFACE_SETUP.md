@@ -198,12 +198,12 @@ Direct MCP tool call equivalent:
 }
 ```
 
-## Limitations and Secrets Project follow-up
+## Limitations and BaseVault follow-up
 
 This scaffolding uses only what BaseVault already supports (exact-origin
 allowlists plus per-call `header_name` / `value_prefix`). The following gaps are
 not worked around by changing the core proxy or origin engine; they would need
-Secrets Project code changes if native support is wanted later:
+BaseVault code changes if native support is wanted later:
 
 - **Secret-name presets/templates.** BaseVault has no preset or slot registry
   for named secrets; `ORIGIN_PRESETS` only adds origin strings. A native

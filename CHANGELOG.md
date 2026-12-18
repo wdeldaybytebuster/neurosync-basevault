@@ -11,11 +11,23 @@ for the same code. The encrypted vault schema remains `v2`.
 
 ### Added
 
+- **6th MCP tool `scaffold_secret` (`POST /mcp-api/scaffold`) & `Needs Secret` lifecycle:**
+  - Agents can request missing project-scoped metadata-only placeholders (`status: "pending"`, optional `requestedBy`/`requestNote`, pre-configured `allowedOrigins`) while strictly rejecting `Global` scope (`403`), any secret-value or unexpected fields (`400`), and any collision with existing secrets (`409`), with sliding per-agent rate limiting (`429`) and `mcp_scaffold` audit logging.
+  - Added cross-scope `Needs Secret` status strip pill, `All | Needs Secret | Ready` queue filter, right-rail pending indicator dots, `#secret-dialog` `"Add secret value"` promotion flow (`pending -> ready` on `POST /api/secrets/:id/update`), and explicit `deleteProject` warnings for pending scaffolds permanently deleted when an owning project is removed.
+- **Sovereign Gold Web UI & Self-Hosted Font/Asset Pipeline:**
+  - Bundled SIL OFL `.woff2` variable fonts (`Inter`, `Montserrat`, `Fira Code`) in `public/fonts/` and local logo `public/assets/basevault-logo.png`, served via explicit `serveStatic` allowlists under strict `font-src 'self'` CSP with zero external CDNs or runtime dependencies.
+  - Implemented the 3-frame SovereignOS desktop shell (`Dashboard | Set-up` tab tray, `Dev / Simple` density mode, `Left Modules` rail, `Right Context · Scopes` rail with `<768px` overlay drawers, `100vh` outer lock with sole center-stage vertical scroll), Dark Mode + Pass 2 Light Mode AAA Sovereign Gold tokens (`#faf4e3` warm parchment rows and CLI command bars, zero `#1c1809` in Light Mode), Tier 2 solid surfaces (zero `backdrop-filter`), dual-state `Vault Locked` / `UI Session Timed Out` Unlock screen, and inline `Set-up` Agent Access cards.
 - Hugging Face core origins in the UI origin-preset picker (`https://huggingface.co`, `https://router.huggingface.co`, `https://api.endpoints.huggingface.cloud`, `https://datasets-server.huggingface.co`), plus `docs/HUGGINGFACE_SETUP.md` for a Global `HF_TOKEN` secret covering Datasets, Spaces/ZeroGPU (`X-HF-Authorization`), Jobs, Endpoints, webhooks, and the official MCP server.
 - Secret-free verification helper `src/verify-hf-token.mjs`: calls `POST /mcp-api/use` for `GET https://huggingface.co/api/whoami-v2` with Global-only resolution and prints only HTTP status, username, account type, and org names (never uses `/reveal` or prints tokens).
 
+### Changed
+
+- Updated 6-tool MCP docs (`README.md`, `llms-install.md`, `docs/USER-MANUAL.md`, `docs/SECURITY-MODEL.md`, `skills/secrets-vault/SKILL.md`) and replaced stale wording in `docs/HUGGINGFACE_SETUP.md`.
+- Removed the one-click `Clear` button from Dashboard `Origin Allowlist` (all origin edits route through `Edit origins`).
+
 ### Security
 
+- Enforced `SECRET_PENDING` (`409`) across `resolveForUse`, `resolveManyForUse`, and `revealSecretById`, skipped missing ciphertext cleanly in `rotateCredential` and `deleteProject`, and included `status`, `requestedBy`, and `requestNote` inside `v2` `metaMac` tamper protection while preserving legacy `v2` compatibility.
 - Documented and tested that the outbound HTTP proxy returns `3xx` responses as-is without following redirects or forwarding `Authorization` to cross-origin CDN, Xet/LFS, or S3 hosts, and that legacy `https://api-inference.huggingface.co` is absent from presets and blocked by the `HF_TOKEN` allowlist.
 
 ## [3.1.0-beta.3] - 2026-12-14

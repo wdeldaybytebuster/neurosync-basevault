@@ -123,6 +123,12 @@ calls. It has no reveal, export, list-values, or arbitrary-command tool.
 - Exact echoes of every injected credential — plus `encodeURIComponent`,
   form-encoded (`+`), and JSON-escaped variants — are redacted longest-first in
   responses, though a destination that transforms a value can still leak it.
+- `scaffold_secret` (`POST /mcp-api/scaffold`) lets agents create project-scoped
+  **Needs Secret** (`pending`) placeholders with strict guardrails:
+  - Target `project` must be explicitly approved for the agent (`Global` is refused with `403 PROJECT_NOT_ALLOWED`).
+  - Payloads are metadata-only (`secret_name`, optional HTTPS `allowed_origins`, optional sanitized `note`); passing any secret-value field or unexpected property returns `400` without echoing or logging the rejected value.
+  - Collisions with any existing `ready` or `pending` secret fail with `409` so agents cannot mutate origin allowlists before promotion.
+  - Requests are sliding-window rate-limited (`429`), audited under `mcp_scaffold`, authenticated in `metaMac` (`status`, `requestedBy`, `requestNote`), and blocked from decryption/use/reveal (`409 SECRET_PENDING`) until the human enters the value via step-up-protected UI promotion. Unpopulated pending scaffolds are permanently removed if their owning project is deleted.
 - Agent tokens are project-scoped. A project outside the approved list returns
   `403 PROJECT_NOT_ALLOWED`; Global-only calls are deterministic.
 
