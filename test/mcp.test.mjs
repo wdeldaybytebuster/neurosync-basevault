@@ -180,6 +180,7 @@ test('stdio MCP forwards initialize, tools/list and tools/call end to end', asyn
     'git_clone',
     'list_secrets',
     'lock_vault',
+    'scaffold_secret',
     'use_secret_http',
     'vault_status',
   ]);
@@ -192,6 +193,9 @@ test('stdio MCP forwards initialize, tools/list and tools/call end to end', asyn
     assert.deepEqual(project.type, ['string', 'null'], name);
     assert.match(project.description, /null/, name);
   }
+  assert.equal(byName.get('scaffold_secret').inputSchema.properties.project.type, 'string');
+  assert.deepEqual(byName.get('scaffold_secret').inputSchema.required, ['project', 'secret_name']);
+  assert.equal(byName.get('scaffold_secret').inputSchema.additionalProperties, false);
 
   const useSchema = byName.get('use_secret_http').inputSchema;
   assert.deepEqual(useSchema.required, ['url']);
@@ -267,6 +271,13 @@ test('initialize and discovery methods follow the 2026 marketplace shape', async
       idempotentHint: false,
       openWorldHint: true,
     },
+    scaffold_secret: {
+      title: 'Scaffold Pending Secret',
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
     lock_vault: {
       title: 'Lock Vault',
       readOnlyHint: false,
@@ -275,7 +286,7 @@ test('initialize and discovery methods follow the 2026 marketplace shape', async
       openWorldHint: false,
     },
   };
-  assert.equal(tools.length, 5);
+  assert.equal(tools.length, 6);
   for (const tool of tools) {
     assert.deepEqual(tool.annotations, expected[tool.name], tool.name);
   }
@@ -288,7 +299,7 @@ test('initialize and discovery methods follow the 2026 marketplace shape', async
         name: 'how-it-works',
         title: 'How NeuroSync BaseVault Works',
         description:
-          'Complete agent operating guide: architecture, 5-tool workflows, multi-secret form/JSON body templates, error recovery, and strict non-modification security boundaries.',
+          'Complete agent operating guide: architecture, 6-tool workflows (including pending secret scaffolding), multi-secret form/JSON body templates, error recovery, and strict non-modification security boundaries.',
         mimeType: 'text/markdown',
       },
     ],
@@ -304,6 +315,7 @@ test('initialize and discovery methods follow the 2026 marketplace shape', async
   for (const term of [
     'vault_status',
     'list_secrets',
+    'scaffold_secret',
     'use_secret_http',
     'git_clone',
     'lock_vault',
@@ -484,4 +496,112 @@ test('use_secret_http injects multi-secret form bodies over stdio without secret
     assert.equal(reply.body.includes(encodeURIComponent(val)), false);
   }
   assert.match(reply.body, /\[REDACTED\]/);
+});
+
+test('scaffold_secret stdio workflow queues a pending secret, blocks use until promoted, and rejects value keys', async (t) => {
+  const { daemon, dataDir } = await makeDaemon(t);
+  const browser = await makeBrowser(daemon.url);
+  await browser.request('/api/setup', {
+    method: 'POST',
+    body: { method: 'passphrase', passphrase: 'mcp scaffold workflow passphrase' },
+  });
+
+  let sawAuth = null;
+  const targetServer = http.createServer((req, res) => {
+    sawAuth = req.headers.authorization;
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end('{"ok":true}');
+  });
+  await new Promise((resolve) => targetServer.listen(0, '127.0.0.1', resolve));
+  const origin = `http://127.0.0.1:${targetServer.address().port}`;
+  t.after(() => new Promise((resolve) => targetServer.close(resolve)));
+
+  const projectRes = await browser.request('/api/projects', {
+    method: 'POST',
+    body: { name: 'Alpha' },
+  });
+  assert.equal(projectRes.status, 200);
+  const projectId = projectRes.data.project.id;
+
+  const agentRes = await browser.request('/api/agents', {
+    method: 'POST',
+    body: { name: 'stdio-scaffold-agent', projects: [projectId] },
+  });
+  assert.equal(agentRes.status, 200);
+
+  const mcp = startMcp(t, { dataDir, agentToken: agentRes.data.token });
+  await mcp.rpc('initialize', { protocolVersion: '2024-11-05' });
+
+  const secretAttempt = 'must-never-echo-secret-attempt';
+  for (const field of ['value', 'secret', 'token', 'plaintext', 'credential', 'extra']) {
+    const rejected = await mcp.rpc('tools/call', {
+      name: 'scaffold_secret',
+      arguments: {
+        project: 'Alpha',
+        secret_name: 'SHOULD_NOT_CREATE',
+        [field]: secretAttempt,
+      },
+    });
+    assert.equal(rejected.result.isError, true);
+    assert.equal(rejected.result.content[0].text.includes(secretAttempt), false);
+    assert.match(rejected.result.content[0].text, /forbidden/i);
+  }
+
+  const scaffolded = payloadOf(
+    await mcp.rpc('tools/call', {
+      name: 'scaffold_secret',
+      arguments: {
+        project: 'Alpha',
+        secret_name: 'PENDING_API_KEY',
+        allowed_origins: [origin],
+        note: 'Needed for Alpha webhook verification',
+      },
+    }),
+  );
+  assert.equal(scaffolded.ok, true);
+  assert.equal(scaffolded.project, 'Alpha');
+  assert.equal(scaffolded.secret.status, 'pending');
+  assert.equal(scaffolded.secret.requestedBy, 'stdio-scaffold-agent');
+
+  const listingBefore = payloadOf(
+    await mcp.rpc('tools/call', { name: 'list_secrets', arguments: { project: 'Alpha' } }),
+  );
+  assert.deepEqual(listingBefore.secrets, [
+    {
+      name: 'PENDING_API_KEY',
+      scope: 'project',
+      status: 'pending',
+      requestedBy: 'stdio-scaffold-agent',
+      requestNote: 'Needed for Alpha webhook verification',
+    },
+  ]);
+
+  const blockedUse = await mcp.rpc('tools/call', {
+    name: 'use_secret_http',
+    arguments: { project: 'Alpha', secret_name: 'PENDING_API_KEY', url: `${origin}/hook` },
+  });
+  assert.equal(blockedUse.result.isError, true);
+  assert.match(blockedUse.result.content[0].text, /pending/i);
+  assert.equal(sawAuth, null);
+
+  const promoted = await browser.request(`/api/secrets/${scaffolded.secret.id}/update`, {
+    method: 'POST',
+    body: { value: 'promoted-stdio-secret' },
+  });
+  assert.equal(promoted.status, 200);
+  assert.equal(promoted.data.secret.status, 'ready');
+
+  const listingAfter = payloadOf(
+    await mcp.rpc('tools/call', { name: 'list_secrets', arguments: { project: 'Alpha' } }),
+  );
+  assert.deepEqual(listingAfter.secrets, [{ name: 'PENDING_API_KEY', scope: 'project' }]);
+
+  const used = payloadOf(
+    await mcp.rpc('tools/call', {
+      name: 'use_secret_http',
+      arguments: { project: 'Alpha', secret_name: 'PENDING_API_KEY', url: `${origin}/hook` },
+    }),
+  );
+  assert.equal(used.status, 200);
+  assert.equal(sawAuth, 'Bearer promoted-stdio-secret');
 });

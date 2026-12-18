@@ -184,6 +184,44 @@ const TOOLS = [
     },
   },
   {
+    name: 'scaffold_secret',
+    description:
+      'Create a metadata-only pending ("Needs Secret") slot inside an approved project so the human can supply the value later in the BaseVault web UI. Never accepts secret values, refuses Global scope, and refuses to overwrite any existing ready or pending secret.',
+    annotations: {
+      title: 'Scaffold Pending Secret',
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        project: {
+          type: 'string',
+          description:
+            'Approved project name exactly as shown by vault_status. Scaffolding directly into Global is not allowed.',
+        },
+        secret_name: {
+          type: 'string',
+          description: 'New secret name (1-128 chars: letters, digits, dot, underscore, hyphen).',
+        },
+        allowed_origins: {
+          type: 'array',
+          maxItems: 20,
+          items: { type: 'string' },
+          description: 'Optional exact https origins (or loopback http origins) to pre-configure.',
+        },
+        note: {
+          type: 'string',
+          description: 'Optional short single-line context note (max 200 chars; no secret values).',
+        },
+      },
+      required: ['project', 'secret_name'],
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'lock_vault',
     description: 'Immediately lock the shared vault and wipe the in-memory key.',
     annotations: {
@@ -200,6 +238,13 @@ const TOOLS = [
 // The shared daemon client (readDiscovery + daemonRequest) lives in
 // src/daemon-client.mjs.
 import { daemonRequest } from './daemon-client.mjs';
+
+const ALLOWED_SCAFFOLD_TOOL_KEYS = new Set([
+  'project',
+  'secret_name',
+  'allowed_origins',
+  'note',
+]);
 
 function requireArgs(args) {
   if (!args || typeof args !== 'object' || Array.isArray(args)) {
@@ -219,6 +264,29 @@ const HANDLERS = {
       timeoutMs: 10000,
       agentToken: AGENT_TOKEN,
     }),
+
+  scaffold_secret: (args) => {
+    const input = requireArgs(args);
+    for (const key of Object.keys(input)) {
+      if (!ALLOWED_SCAFFOLD_TOOL_KEYS.has(key)) {
+        throw new Error(
+          'scaffold_secret accepts only project, secret_name, allowed_origins, and note; secret values are forbidden.',
+        );
+      }
+    }
+    const body = {
+      project: input.project,
+      name: input.secret_name,
+      ...(input.allowed_origins !== undefined ? { allowedOrigins: input.allowed_origins } : {}),
+      ...(input.note !== undefined ? { note: input.note } : {}),
+    };
+    return daemonRequest('/mcp-api/scaffold', {
+      method: 'POST',
+      body,
+      timeoutMs: 10000,
+      agentToken: AGENT_TOKEN,
+    });
+  },
 
   use_secret_http: (args) => {
     const input = requireArgs(args);

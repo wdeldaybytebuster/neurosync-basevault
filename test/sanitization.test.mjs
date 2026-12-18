@@ -163,6 +163,7 @@ test('the portable skill and built-in MCP guide document every tool, the no-plai
     assert.match(text, /MIT license/i, label);
     assert.doesNotMatch(text, /sva_[A-Za-z0-9_-]{20,}/, label);
   }
+  assert.ok(guideSource.includes('scaffold_secret'), 'src/mcp-guide.mjs must mention scaffold_secret');
 });
 
 test('README, HARNESS-SETUP, and HARNESS_CONFIGS document every supported harness and alias', async () => {

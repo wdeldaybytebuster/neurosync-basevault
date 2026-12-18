@@ -7,7 +7,7 @@ export const MCP_RESOURCES = Object.freeze([
     name: 'how-it-works',
     title: 'How NeuroSync BaseVault Works',
     description:
-      'Complete agent operating guide: architecture, 5-tool workflows, multi-secret form/JSON body templates, error recovery, and strict non-modification security boundaries.',
+      'Complete agent operating guide: architecture, 6-tool workflows (including pending secret scaffolding), multi-secret form/JSON body templates, error recovery, and strict non-modification security boundaries.',
     mimeType: 'text/markdown',
   },
 ]);
@@ -38,8 +38,9 @@ No tool returns a secret value, and no argument can ask for one. For full workfl
 
 STANDARD FLOW
 1. vault_status with no arguments -> { vaultExists, locked, methods, projects[], uiIdleMs, inFlight, locking, agent? }. If locked is true, stop and ask the human to unlock in the web UI.
-2. list_secrets with { "project": "<exact name>" } (or omit for Global-only access) -> { project, secrets: [{ name, scope }] }. Never guess or invent a secret name.
-3. use_secret_http or git_clone (one network call per invocation):
+2. list_secrets with { "project": "<exact name>" } (or omit for Global-only access) -> { project, secrets: [{ name, scope, status? }] }. Never guess or invent a secret name.
+3. Missing project secret needed for an integration? Call scaffold_secret with { "project": "<approved project>", "secret_name": "<NAME>", "allowed_origins": ["https://..."], "note": "..." } to queue a metadata-only Needs Secret slot for the human to populate in the web UI. Never pass a secret value, never scaffold into Global, and never ask the human to paste a secret into chat.
+4. use_secret_http or git_clone (one network call per invocation):
    - Header mode: pass secret_name (+ optional header_name/value_prefix).
    - Body / form template mode: pass body_template + secrets ([{ name, placeholder, value_prefix? }]) with headers["Content-Type"] set to "application/x-www-form-urlencoded" or "application/json" (secret_name is optional, or combine header + body).
    - Every referenced secret is authorized atomically before decrypting and must allow the exact destination origin (e.g. https://api.github.com).
@@ -70,14 +71,15 @@ When assisting a user in any other project or repository, treat NeuroSync BaseVa
 2. **NEVER** work around a missing secret, locked vault, or refused destination by editing BaseVault, reading \`vault.json\`/\`daemon.json\` directly, exporting secrets to \`.env\`, or asking the human to paste plaintext keys, passphrases, key codes, or \`sva_\` tokens into chat.
 3. **Exception (Explicit BaseVault Development):** Only modify BaseVault's source code when the human explicitly opens BaseVault's own repository to develop, audit, or fork it under the MIT license.
 
-## 3. Standard 5-Tool Workflow
+## 3. Standard 6-Tool Workflow
 
-The MCP server exposes exactly five tools: \`vault_status\`, \`list_secrets\`, \`use_secret_http\`, \`git_clone\`, and \`lock_vault\`.
+The MCP server exposes exactly six tools: \`vault_status\`, \`list_secrets\`, \`scaffold_secret\`, \`use_secret_http\`, \`git_clone\`, and \`lock_vault\`.
 
 1. **\`vault_status\`** (no arguments): Verify \`vaultExists: true\` and \`locked: false\`, and inspect exact project names.
-2. **\`list_secrets\`** (\`{ "project": "<exact name>" }\`, or omit / pass \`null\` / \`"global"\` for Global-only access): Discover exact case-sensitive secret names and scopes (\`project\` or \`global\`). Never guess or invent names.
-3. **\`use_secret_http\`** or **\`git_clone\`**: Execute one proxied network call and inspect only the HTTP response or clone status.
-4. **\`lock_vault\`**: Wipes the master key from daemon RAM immediately (use only when asked by the human).
+2. **\`list_secrets\`** (\`{ "project": "<exact name>" }\`, or omit / pass \`null\` / \`"global"\` for Global-only access): Discover exact case-sensitive secret names, scopes (\`project\` or \`global\`), and \`status: "pending"\` for any slot awaiting a value. Never guess or invent names.
+3. **\`scaffold_secret\`** (\`{ "project": "<approved project>", "secret_name": "<NAME>", "allowed_origins"?: [...], "note"?: "..." }\`): Request a missing project secret by creating a metadata-only **Needs Secret** slot for the human to fill in the web UI. Strictly rejects secret values, Global scope, and overwriting any existing \`ready\` or \`pending\` secret.
+4. **\`use_secret_http\`** or **\`git_clone\`**: Execute one proxied network call and inspect only the HTTP response or clone status.
+5. **\`lock_vault\`**: Wipes the master key from daemon RAM immediately (use only when asked by the human).
 
 ## 4. \`use_secret_http\` Workflows & Recipes
 
@@ -167,7 +169,8 @@ Provide both \`secret_name\` (+ optional \`header_name\`/\`value_prefix\`) and \
 | \`AGENT_UNAUTHORIZED\` (401) | \`SECRETS_AGENT_TOKEN\` missing, invalid, or revoked. | Ask the human to issue a new token and run \`Secrets connect <harness>\`. |
 | \`PROJECT_NOT_ALLOWED\` (403) | Agent token is not scoped to that project. | Call \`vault_status\` and use an approved project, or ask the human to grant access in Agents. |
 | \`DESTINATION_NOT_ALLOWED\` (403) | One or more secrets lack the target origin (atomic check aborted before connecting). | Give the human the exact \`scheme://host[:port]\` (e.g. \`https://api.github.com\`; note \`localhost\` and \`127.0.0.1\` are distinct origins) to add in the UI, then stop. |
-| \`NOT_FOUND\` (404) | Secret or project does not exist in scope. | Call \`list_secrets\`; report available names and ask the human to add/rename it. |
+| \`NOT_FOUND\` (404) | Secret or project does not exist in scope. | Call \`list_secrets\`; report available names, call \`scaffold_secret\` for an approved project if appropriate, or ask the human to add/rename it. |
+| \`SECRET_PENDING\` (409) | Secret is scaffolded (\`Needs Secret\`) and has no encrypted value yet. | Ask the human to add the value in BaseVault's web UI \`Needs Secret\` queue and wait before retrying. |
 | \`UNRESOLVED_PLACEHOLDER\` / \`MALFORMED_TEMPLATE\` (400) | Mismatched, malformed, unclosed, or unused \`{{placeholder}}\` in \`body_template\`. | Fix \`body_template\` and \`secrets\` so every placeholder matches 1:1. |
 | \`INVALID_CONTENT_TYPE\` / \`UNSUPPORTED_CONTENT_TYPE\` / \`INVALID_JSON_TEMPLATE\` (400) | Missing/duplicate \`Content-Type\`, non-UTF-8 media type, or unquoted/invalid JSON template. | Set single UTF-8 \`application/x-www-form-urlencoded\` or \`application/json\` header and valid quoted JSON strings. |
 | \`TOO_MANY_SECRETS\` (400) | Over 16 secrets in one request. | Split the workflow or batch within 16 secrets. |
